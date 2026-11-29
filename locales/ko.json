@@ -827,7 +827,7 @@
   "chart.ai_empty": "로컬 AI 모델이 아직 없습니다.",
   "chart.no_data": "표시할 차트 데이터가 없습니다.",
   "chart.total_tag": "합계 {total}",
-  "chart.types_title": "파일 유형별 용량 순위 · 막대 클릭 시 파일 보기",
+  "chart.types_title": "파일 유형별 용량 · 타일 클릭 시 파일 보기",
   "chart.types_tip": "{kind}\n{size} ({pct:.1f}%) · {count:,}개 파일",
   "chart.age_title": "마지막 수정 기간별 분포 · 막대 클릭 시 파일 보기",
   "chart.age_tip": "{label}\n{size} ({pct:.1f}%) · {count:,}개 파일",

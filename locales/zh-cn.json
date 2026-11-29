@@ -827,7 +827,7 @@
   "chart.ai_empty": "尚未找到本地 AI 模型。",
   "chart.no_data": "暂无可显示的图表数据。",
   "chart.total_tag": "合计 {total}",
-  "chart.types_title": "各文件类型容量排行 · 点击条形查看文件",
+  "chart.types_title": "各文件类型占用空间 · 点击方块查看文件",
   "chart.types_tip": "{kind}\n{size}（{pct:.1f}%） · {count:,} 个文件",
   "chart.age_title": "按最后修改时间分布 · 点击条形查看文件",
   "chart.age_tip": "{label}\n{size}（{pct:.1f}%） · {count:,} 个文件",

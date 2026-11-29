@@ -827,7 +827,7 @@
   "chart.ai_empty": "No local AI models found yet.",
   "chart.no_data": "No data to chart yet.",
   "chart.total_tag": "Total {total}",
-  "chart.types_title": "Top File Types by Size · Click a bar to view files",
+  "chart.types_title": "Space by File Type · Click a tile to view files",
   "chart.types_tip": "{kind}\n{size} ({pct:.1f}%) · {count:,} files",
   "chart.age_title": "Space by Last Modified Age · Click a bar to view files",
   "chart.age_tip": "{label}\n{size} ({pct:.1f}%) · {count:,} files",

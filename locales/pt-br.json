@@ -827,7 +827,7 @@
   "chart.ai_empty": "Nenhum modelo de IA local encontrado ainda.",
   "chart.no_data": "Ainda não há dados para exibir.",
   "chart.total_tag": "Total {total}",
-  "chart.types_title": "Tipos de arquivo por tamanho · Clique para ver arquivos",
+  "chart.types_title": "Espaço por tipo de arquivo · Clique em um bloco para ver arquivos",
   "chart.types_tip": "{kind}\n{size} ({pct:.1f}%) · {count:,} arquivos",
   "chart.age_title": "Espaço por idade do arquivo · Clique para ver arquivos",
   "chart.age_tip": "{label}\n{size} ({pct:.1f}%) · {count:,} arquivos",

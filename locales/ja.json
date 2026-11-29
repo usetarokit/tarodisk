@@ -827,7 +827,7 @@
   "chart.ai_empty": "ローカルの AI モデルはまだ見つかりません。",
   "chart.no_data": "表示するグラフデータがありません。",
   "chart.total_tag": "合計 {total}",
-  "chart.types_title": "ファイル種類別容量ランキング · クリックで一覧表示",
+  "chart.types_title": "ファイル種類別の容量 · タイルをクリックで一覧表示",
   "chart.types_tip": "{kind}\n{size}（{pct:.1f}%） · {count:,} ファイル",
   "chart.age_title": "最終更新日別の容量分布 · クリックで一覧表示",
   "chart.age_tip": "{label}\n{size}（{pct:.1f}%） · {count:,} ファイル",

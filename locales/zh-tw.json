@@ -827,7 +827,7 @@
   "chart.ai_empty": "尚未找到本機 AI 模型。",
   "chart.no_data": "尚無可顯示的圖表資料。",
   "chart.total_tag": "合計 {total}",
-  "chart.types_title": "各檔案類型容量排行 · 點擊長條檢視檔案",
+  "chart.types_title": "各檔案類型占用空間 · 點擊方塊檢視檔案",
   "chart.types_tip": "{kind}\n{size}（{pct:.1f}%） · {count:,} 個檔案",
   "chart.age_title": "依最後修改時間分佈 · 點擊長條檢視檔案",
   "chart.age_tip": "{label}\n{size}（{pct:.1f}%） · {count:,} 個檔案",

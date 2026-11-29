@@ -637,7 +637,6 @@ class App:
         self.chart_data = []
         self.chart_paths = {}
         self.chart_tooltips = {}
-        self.chart_tile_colors = {}
         self.chart_special_actions = {}
         self.chart_hover_tag = None
         self.chart_tooltip_win = None
@@ -1358,7 +1357,7 @@ class App:
         self.stop_button.state(['disabled'])
         self.status.set(t('status.stopping'))
 
-    def poll(self):
+    def drain_events(self):
         while True:
             try:
                 event, value = self.events.get_nowait()
@@ -1468,6 +1467,16 @@ class App:
                     self.status.set(t('status.plan_progress', current=first, total=second, reclaimed=pretty(third), path=path))
             else:
                 self.finished(event, value)
+
+    def poll(self):
+        # An error while handling one event (drawing a chart, say) is reported by Tk, but it must
+        # not stop the loop: a job whose 'done' event is never read would look busy forever.
+        try:
+            self.drain_events()
+        finally:
+            self.schedule_poll()
+
+    def schedule_poll(self):
         if (self.closing and (self.worker is None or not self.worker.is_alive())
                 and not any(page.busy for page in self.pages.values())):
             self.destroy()
@@ -2526,18 +2535,19 @@ class App:
                     'key': kind,
                     'label': label,
                     'value': size,
-                    'value_text': f'{pretty(size)} ({pct:.1f}%)',
+                    'share': size / total if total else None,
+                    'subtitle': pretty(size),
                     'color': charts.PALETTE[i % len(charts.PALETTE)],
                     'tooltip': t('chart.types_tip', kind=label, size=pretty(size), pct=pct, count=count),
                 })
-            self.viz_chart.set_bars(
+            # A treemap answers "what fills the disk" at a glance; exact numbers stay in the table below.
+            self.viz_chart.set_treemap(
                 t('chart.types_title'),
                 items,
                 right_text=t('chart.total_tag', total=pretty(total)) if total else '',
-                max_items=8,
+                height=120 if self.compact or self.short_window else 230,
                 on_click=lambda kind: self.show('all', kind=kind),
                 empty_text=t('chart.no_data'),
-                compact=self.compact or self.short_window,
             )
             return
         if mode == 'age':
@@ -2936,7 +2946,6 @@ class App:
         self.chart.delete('all')
         self.chart_paths.clear()
         self.chart_tooltips.clear()
-        self.chart_tile_colors.clear()
         self.chart_special_actions.clear()
         self.chart_hover_tag = None
         self.hide_chart_tooltip()
@@ -2999,6 +3008,7 @@ class App:
             })
             tiles.sort(key=lambda item: item['size'], reverse=True)
         rects = charts.squarify([item['size'] for item in tiles], unit(6), unit(30), width, height)
+        largest = max((item['size'] for item in tiles), default=0) or 1
         for index, (item, (x, y, w, h)) in enumerate(zip(tiles, rects)):
             if w <= 0 or h <= 0:
                 continue
@@ -3013,10 +3023,9 @@ class App:
                 self.chart_paths[tag] = item['path']
                 self.chart_tooltips[tag] = t('chart.tooltip_folder', name=label, size=pretty(item['size']),
                                              pct=pct, count=item['count'])
-            self.chart_tile_colors[tag] = item['color']
             charts.paint_tile(self.chart, x, y, x + w, y + h, color=item['color'],
-                              title=label, subtitle=f'{pretty(item["size"])} · {pct:.1f}%', tag=tag, font=font,
-                              scale=unit)
+                              title=label, subtitle=pretty(item['size']), tag=tag, font=font, scale=unit,
+                              share=item['size'] / level_total, weight=item['size'] / largest)
 
     def draw_drive_chart(self, font, unit):
         drives_info = []
@@ -3129,12 +3138,7 @@ class App:
         if tag.startswith('drive'):
             self.chart.itemconfigure(f'{tag}_bg', fill='#f4eff9' if hovered else PANEL)
             return
-        if hovered:
-            self.chart.itemconfigure(f'{tag}_box', outline='#30263b', width=2)
-            self.chart.tag_raise(f'{tag}_box')
-            self.chart.tag_raise(tag)
-        else:
-            self.chart.itemconfigure(f'{tag}_box', outline=self.chart_tile_colors.get(tag, ''), width=1)
+        charts.hover_tile(self.chart, tag, hovered)
 
     def chart_motion(self, event):
         tag = self.chart_tag_at_cursor()

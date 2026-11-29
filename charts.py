@@ -92,39 +92,111 @@ def squarify(values, x, y, w, h):
     return rects
 
 
-def paint_tile(canvas, x0, y0, x1, y1, *, color, title, subtitle='', caption='', tag, font, scale, gap=2):
-    """Draw one treemap tile with a white gap around it and as many label lines as fit.
+def _rgb(color):
+    color = color.lstrip('#')
+    return tuple(int(color[i:i + 2], 16) for i in (0, 2, 4))
 
-    Returns (box_tag, text_tag or None). scale converts 96-DPI units to pixels.
+
+def mix(color, other, amount):
+    """Blend color toward other by amount (0..1)."""
+    a, b = _rgb(color), _rgb(other)
+    return '#%02x%02x%02x' % tuple(round(x + (y - x) * amount) for x, y in zip(a, b))
+
+
+def _luminance(color):
+    def channel(value):
+        value /= 255
+        return value / 12.92 if value <= 0.03928 else ((value + 0.055) / 1.055) ** 2.4
+    r, g, b = (channel(v) for v in _rgb(color))
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def label_color(fill):
+    """White on dark fills, ink on light ones: whichever reads better (WCAG contrast)."""
+    lum = _luminance(fill)
+    return '#ffffff' if (1.05 / (lum + 0.05)) >= ((lum + 0.05) / (_luminance(INK) + 0.05)) else INK
+
+
+def shade_for(color, weight):
+    """Largest tile keeps the full colour; smaller ones fade toward white, at most 30%."""
+    weight = min(1.0, max(0.0, float(weight)))
+    return mix(color, '#ffffff', 0.30 * (1.0 - weight) ** 0.7)
+
+
+def _round_rect(canvas, x0, y0, x1, y1, radius, **kwargs):
+    r = max(0.0, min(radius, (x1 - x0) / 2.0, (y1 - y0) / 2.0))
+    if r < 1:
+        return canvas.create_rectangle(x0, y0, x1, y1, **kwargs)
+    points = (x0 + r, y0, x0 + r, y0, x1 - r, y0, x1 - r, y0, x1, y0, x1, y0 + r, x1, y0 + r,
+              x1, y1 - r, x1, y1 - r, x1, y1, x1 - r, y1, x1 - r, y1, x0 + r, y1, x0 + r, y1,
+              x0, y1, x0, y1 - r, x0, y1 - r, x0, y0 + r, x0, y0 + r, x0, y0)
+    return canvas.create_polygon(points, smooth=True, **kwargs)
+
+
+def paint_tile(canvas, x0, y0, x1, y1, *, color, title, subtitle='', caption='', tag, font, scale, gap=4,
+               share=None, weight=1.0):
+    """Draw one rounded treemap tile with a gap around it and as many label lines as fit.
+
+    share (0..1) prints the tile's percentage in large type; weight (0..1, the tile's size against
+    the largest) lightens smaller tiles. Returns (box_tag, text_tag or None). scale converts
+    96-DPI units to pixels. Use hover_tile() to highlight it.
     """
     half = gap / 2.0
     bx0, by0, bx1, by1 = x0 + half, y0 + half, x1 - half, y1 - half
     box_tag, text_tag = f'{tag}_box', f'{tag}_txt'
     if bx1 - bx0 < 1 or by1 - by0 < 1:
         return box_tag, None
-    canvas.create_rectangle(bx0, by0, bx1, by1, fill=color, outline=color, width=1, tags=(tag, box_tag))
+    fill = shade_for(color, weight)
     w, h = bx1 - bx0, by1 - by0
+    _round_rect(canvas, bx0, by0, bx1, by1, scale(6), fill=fill, outline=fill, width=1,
+                tags=(tag, box_tag, f'fill={fill}'))
     if w < scale(40) or h < scale(17):
         return box_tag, None
-    big = w > scale(170) and h > scale(78)
+    ink = label_color(fill)
+    soft = mix(ink, fill, 0.18)
+    big = w > scale(150) and h > scale(70)
     size = 11 if big else 9
-    pad = scale(8 if big else 6)
+    pad = scale(9 if big else 6)
     room = w - pad * 2
-    line_y = by0 + scale(6 if big else 4)
+    line_y = by0 + scale(7 if big else 4)
     name = _clip_text(title, room, scale(size * 0.74), scale(size * 1.4))
-    canvas.create_text(bx0 + pad, line_y, text=name, anchor='nw', fill='white',
+    canvas.create_text(bx0 + pad, line_y, text=name, anchor='nw', fill=ink,
                        font=(font, size, 'bold'), tags=(tag, text_tag))
     line_y += scale(size * 1.9)
+    pct_text = '' if share is None else f'{share * 100:.1f}%' if share < 0.1 else f'{share * 100:.0f}%'
+    if pct_text and big and h > line_y - by0 + scale(34):
+        canvas.create_text(bx0 + pad, line_y, text=pct_text, anchor='nw', fill=ink,
+                           font=(font, 20, 'bold'), tags=(tag, text_tag))
+        line_y += scale(36)
+    elif pct_text:
+        subtitle = f'{pct_text} · {subtitle}' if subtitle else pct_text
     if subtitle and h > line_y - by0 + scale(13):
         sub = _clip_text(subtitle, room, scale(8 * 0.72), scale(8 * 1.38))
-        canvas.create_text(bx0 + pad, line_y, text=sub, anchor='nw', fill='white',
+        canvas.create_text(bx0 + pad, line_y, text=sub, anchor='nw', fill=ink,
                            font=(font, 9 if big else 8), tags=(tag, text_tag))
         line_y += scale(16 if big else 14)
     if caption and h > line_y - by0 + scale(13):
         cap = _clip_text(caption, room, scale(8 * 0.72), scale(8 * 1.38))
-        canvas.create_text(bx0 + pad, line_y, text=cap, anchor='nw', fill='#f1ecf7',
+        canvas.create_text(bx0 + pad, line_y, text=cap, anchor='nw', fill=soft,
                            font=(font, 8), tags=(tag, text_tag))
     return box_tag, text_tag
+
+
+def hover_tile(canvas, tag, hovered):
+    """Light up a tile drawn by paint_tile while the pointer is over it, and put it back after."""
+    box = f'{tag}_box'
+    items = canvas.find_withtag(box)
+    if not items:
+        return
+    fill = next((name[5:] for name in canvas.gettags(items[0]) if name.startswith('fill=')), None)
+    if fill is None:
+        return
+    if hovered:
+        canvas.itemconfigure(box, fill=mix(fill, '#ffffff', 0.16), outline=INK, width=2)
+        canvas.tag_raise(box)
+        canvas.tag_raise(f'{tag}_txt')
+    else:
+        canvas.itemconfigure(box, fill=fill, outline=fill, width=1)
 
 
 def px(widget, units):
@@ -439,7 +511,7 @@ class ChartCanvas(tk.Canvas):
             return
         kind = meta['kind']
         if kind == 'tile':
-            self.itemconfigure(meta['box'], outline=meta['color'], width=1)
+            hover_tile(self, meta['tag'], False)
             return
         if kind == 'seg':
             self.itemconfigure(meta['box'], outline=meta['base_outline'], width=meta['base_width'])
@@ -456,10 +528,7 @@ class ChartCanvas(tk.Canvas):
             return
         kind = meta['kind']
         if kind == 'tile':
-            self.itemconfigure(meta['box'], outline=INK, width=3)
-            self.tag_raise(meta['box'])
-            if meta.get('txt'):
-                self.tag_raise(meta['txt'])
+            hover_tile(self, meta['tag'], True)
             return
         if kind == 'seg':
             self.itemconfigure(meta['box'], outline=INK, width=2)
@@ -857,6 +926,7 @@ class ChartCanvas(tk.Canvas):
             return
         rects = squarify([it['value'] for it in items], x0, y0, w, h)
         on_click = p['on_click']
+        largest = float(items[0].get('value') or 0) or 1.0
         for idx, (item, (rx, ry, rw, rh)) in enumerate(zip(items, rects)):
             if rw <= 0 or rh <= 0:
                 continue
@@ -865,14 +935,15 @@ class ChartCanvas(tk.Canvas):
             box, txt = paint_tile(
                 self, rx, ry, rx + rw, ry + rh, color=color, title=str(item.get('label', '')),
                 subtitle=str(item.get('subtitle', '')), caption=str(item.get('caption', '')),
-                tag=tag, font=font, scale=self._px,
+                tag=tag, font=font, scale=self._px, share=item.get('share'),
+                weight=float(item.get('value') or 0) / largest,
             )
             key = item.get('key')
             if on_click is not None and key is not None:
                 self._hits[tag] = key
             if item.get('tooltip'):
                 self._tooltips[tag] = item['tooltip']
-            self._hit_meta[tag] = {'kind': 'tile', 'box': box, 'txt': txt, 'color': color}
+            self._hit_meta[tag] = {'kind': 'tile', 'tag': tag, 'box': box, 'txt': txt, 'color': color}
 
     def _draw_diverging(self, canvas_w, p):
         font = ui_font()
