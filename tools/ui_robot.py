@@ -604,6 +604,16 @@ def scenario_scan_page_recycles_a_file_and_summarises(robot):
     assert dashboard.scan_state() is not None, 'the dashboard does not know about the scan'
 
 
+def scenario_file_age_opens_on_untouched_files(robot):
+    app = robot.app
+    assert 'old' not in app.nav, 'Not modified should live inside File age, not in the sidebar'
+    robot.nav('age')
+    robot.idle()
+    assert app.mode == 'old', f'File age should open on the untouched-files list, not {app.mode}'
+    assert app.title.cget('text') == t('mode.age.title'), app.title.cget('text')
+    assert app.nav['age'].cget('bg') != app.nav['large'].cget('bg'), 'File age is not highlighted'
+
+
 def scenario_explorer_buttons_open_the_selected_item(robot):
     fill(SAFE_DIR)
     robot.nav('quick')

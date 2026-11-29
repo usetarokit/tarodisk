@@ -75,7 +75,7 @@
   "mode.age.title": "ファイルの経過期間",
   "mode.age.subtitle": "最終更新日ごとにグループ化します。ダブルクリックで詳細を表示します。",
   "mode.old.title": "長期間未更新",
-  "mode.old.subtitle": "指定した日数以上更新されていないファイルを表示します。",
+  "mode.old.subtitle": "上は年代別の合計（バーをクリックでその期間のファイル）、下は指定日数以上更新されていないファイルです。",
   "mode.downloads.title": "ダウンロード",
   "mode.downloads.subtitle": "ダウンロード済みの項目、古いインストーラー、アーカイブを確認します。",
   "mode.all.title": "すべてのファイル",

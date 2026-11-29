@@ -75,7 +75,7 @@
   "mode.age.title": "Antigüedad de archivos",
   "mode.age.subtitle": "Agrupa por fecha de última modificación; haz doble clic para ver el detalle.",
   "mode.old.title": "Archivos antiguos",
-  "mode.old.subtitle": "Muestra archivos sin modificar durante más del número de días indicado.",
+  "mode.old.subtitle": "Arriba, totales por antigüedad (haz clic en una barra para ver sus archivos); abajo, archivos sin modificar hace más de los días indicados.",
   "mode.downloads.title": "Descargas",
   "mode.downloads.subtitle": "Revisa descargas, instaladores antiguos y archivos comprimidos.",
   "mode.all.title": "Todos los archivos",

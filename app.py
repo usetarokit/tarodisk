@@ -114,7 +114,8 @@ def navigation():
     return (
         (None, ('dashboard',)),
         (t('nav.section.clean'), ('quick', 'projects', 'ai', 'models', 'games')),
-        (t('nav.section.analyze'), ('overview', 'large', 'dupes', 'downloads', 'old', 'types', 'age', 'growth', 'plan', 'all', 'issues')),
+        # "Not modified for N days" ('old') lives inside File age now: same question, one page.
+        (t('nav.section.analyze'), ('overview', 'large', 'dupes', 'downloads', 'types', 'age', 'growth', 'plan', 'all', 'issues')),
     )
 
 
@@ -247,6 +248,8 @@ def scan_speed_hint(rates, files, *, is_admin, fast_on):
 
 def drill_origin(mode, folder, kind, age):
     """The page a filtered file list was opened from (types, age or overview), or None."""
+    if mode == 'old':
+        return 'age'  # "not modified for N days" is opened from File age
     if mode != 'all':
         return None
     return 'types' if kind is not None else 'age' if age is not None else 'overview' if folder is not None else None
@@ -1875,9 +1878,14 @@ class App:
         return self.pages[mode]
 
     def show(self, mode, *, folder=None, kind=None, age=None, preserve_state=None):
+        requested = mode
+        if mode == 'age':
+            # File age opens straight on the files left untouched longest ("not modified for N days"),
+            # with the age bands as its chart; a band opens that band's files.
+            mode = 'old'
         self.hide_chart_tooltip()
         self.viz_chart.hide_tooltip()
-        self.active_page = mode
+        self.active_page = requested
         # The file list opened from a type, an age band or a folder stays under that page in the sidebar.
         origin = drill_origin(mode, folder, kind, age)
         for key, widget in self.nav.items():
@@ -2465,7 +2473,7 @@ class App:
         preview = self.preview_stats if (self.job == 'scan' and self.preview_db is not None) else None
         if mode == 'types':
             return ('types', self.query_text, preview)
-        if mode == 'age':
+        if mode in ('age', 'old'):
             cutoffs = tuple(int((time.time() - days * engine.DAY) * 1_000_000_000) for days in (30, 90, 365))
             return ('age', cutoffs, preview)
         if mode == 'models':
@@ -2488,6 +2496,7 @@ class App:
         """Run lightweight chart aggregate queries (safe on worker or main thread)."""
         if connection is None:
             return None
+        mode = 'age' if mode == 'old' else mode  # the File age page charts its age bands
         norm = engine.is_normalized(connection)
         if mode == 'types':
             _, search, preview = ctx
@@ -2594,6 +2603,7 @@ class App:
 
     def render_viz(self, mode, payload):
         """Render the analysis page chart onto self.viz_chart (main thread)."""
+        mode = 'age' if mode == 'old' else mode  # the File age page charts its age bands
         if mode == 'types':
             rows, total = payload if payload is not None else ([], 0)
             items = []

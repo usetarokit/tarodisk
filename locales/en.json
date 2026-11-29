@@ -75,7 +75,7 @@
   "mode.age.title": "File Age",
   "mode.age.subtitle": "Group by last modified date; double-click to view details.",
   "mode.old.title": "Old Files",
-  "mode.old.subtitle": "Show files not modified for more than the specified number of days.",
+  "mode.old.subtitle": "Above, totals by age (click a bar for its files); below, files not modified for more than the given days.",
   "mode.downloads.title": "Downloads",
   "mode.downloads.subtitle": "Review downloaded items, old installers, and archives.",
   "mode.all.title": "All Files",

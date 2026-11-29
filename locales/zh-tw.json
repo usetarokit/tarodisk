@@ -75,7 +75,7 @@
   "mode.age.title": "檔案年代",
   "mode.age.subtitle": "按最後修改日期分組，雙擊查看明細。",
   "mode.old.title": "久未修改",
-  "mode.old.subtitle": "顯示超過指定天數未修改的檔案。",
+  "mode.old.subtitle": "上方是各年代的總量，點長條看那段的檔案；下方列出超過指定天數沒改過的檔案。",
   "mode.downloads.title": "下載資料夾",
   "mode.downloads.subtitle": "檢視下載項目、舊安裝程式和壓縮檔。",
   "mode.all.title": "全部檔案",

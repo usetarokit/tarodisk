@@ -75,7 +75,7 @@
   "mode.age.title": "文件年代",
   "mode.age.subtitle": "按最后修改日期分组，双击查看明细。",
   "mode.old.title": "久未修改",
-  "mode.old.subtitle": "显示超过指定天数未修改的文件。",
+  "mode.old.subtitle": "上方是各时间段的总量，点击条形查看该段文件；下方列出超过指定天数未修改的文件。",
   "mode.downloads.title": "下载文件夹",
   "mode.downloads.subtitle": "查看下载项目、旧安装程序和压缩包。",
   "mode.all.title": "全部文件",
