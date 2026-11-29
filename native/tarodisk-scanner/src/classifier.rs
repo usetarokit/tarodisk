@@ -491,9 +491,9 @@ impl Classifier {
                     });
                 }
             }
+            // Any Hugging Face hub cache: ~/.cache/huggingface/hub, or HF_HOME set elsewhere (…\hf_home\hub).
             if p == "hub"
                 && index > 0
-                && parts[index - 1] == "huggingface"
                 && parts.len() > index + 1
             {
                 let repo = parts[index + 1].as_str();
@@ -961,13 +961,20 @@ impl Classifier {
             );
         }
         let _ = name;
+        // Outside personal folders say what kind of file it is (a library, a log…) rather than just "other".
+        let fallback = self
+            .strings
+            .type_labels
+            .get(kind_code)
+            .map(String::as_str)
+            .unwrap_or(self.strings.other_label.as_str());
         let loc = info
             .roots
             .personal
             .as_ref()
             .and_then(|p| self.strings.personal_labels.get(p.key.as_ref()))
             .map(String::as_str)
-            .unwrap_or(self.strings.other_label.as_str());
+            .unwrap_or(fallback);
         let what = if cloud.is_empty() {
             Cow::Borrowed(loc)
         } else {
@@ -1218,9 +1225,8 @@ pub fn ext_kind(ext: &str) -> &'static str {
         | ".dng" | ".cr2" | ".nef" | ".arw" | ".psd" | ".psb" | ".ai" | ".svg" => "photo",
         ".mp3" | ".wav" | ".flac" | ".aac" | ".m4a" | ".ogg" | ".opus" | ".aiff" => "audio",
         ".zip" | ".rar" | ".7z" | ".tar" | ".gz" | ".bz2" | ".xz" | ".zst" | ".tgz" => "archive",
-        ".iso" | ".img" | ".msi" | ".msix" | ".msixbundle" | ".appx" | ".exe" | ".cab" => {
-            "installer"
-        }
+        ".iso" | ".img" | ".msi" | ".msix" | ".msixbundle" | ".appx" | ".exe" | ".cab" | ".apk"
+        | ".aab" | ".xapk" | ".apks" => "installer",
         ".vhd" | ".vhdx" | ".vmdk" | ".vdi" | ".qcow" | ".qcow2" | ".ova" | ".ovf" | ".avhdx" => {
             "vm"
         }
@@ -1230,10 +1236,16 @@ pub fn ext_kind(ext: &str) -> &'static str {
         ".pdf" | ".doc" | ".docx" | ".ppt" | ".pptx" | ".xls" | ".xlsx" | ".txt" | ".md"
         | ".rtf" | ".odt" | ".epub" => "doc",
         ".py" | ".js" | ".ts" | ".tsx" | ".c" | ".cpp" | ".cs" | ".rs" | ".go" | ".json"
-        | ".ipynb" | ".sln" | ".blend" | ".prproj" | ".aep" | ".drp" => "code",
+        | ".ipynb" | ".sln" | ".blend" | ".prproj" | ".aep" | ".drp" | ".h" | ".hpp" | ".hh"
+        | ".hxx" | ".cc" | ".cxx" | ".java" | ".kt" | ".kts" | ".dart" | ".pyi" | ".pyx"
+        | ".map" | ".wasm" | ".dill" | ".snapshot" | ".dex" | ".class" | ".html" | ".htm"
+        | ".css" | ".scss" | ".xml" | ".yaml" | ".yml" | ".toml" | ".gradle" => "code",
+        // Compiled code that programs load: DLLs, Python/Node extensions, Java archives, static libraries.
+        ".dll" | ".pyd" | ".so" | ".dylib" | ".lib" | ".a" | ".jar" | ".jmod" | ".aar"
+        | ".rlib" | ".rmeta" | ".node" => "library",
         ".gguf" | ".safetensors" | ".sft" | ".pt" | ".onnx" | ".ckpt" | ".pth" | ".pak"
-        | ".bundle" | ".asset" | ".unitypackage" => "model",
-        ".log" | ".dmp" | ".mdmp" | ".etl" | ".hdmp" => "log",
+        | ".bundle" | ".asset" | ".unitypackage" | ".tflite" | ".ort" | ".mlmodel" => "model",
+        ".log" | ".dmp" | ".mdmp" | ".etl" | ".hdmp" | ".jsonl" => "log",
         _ => "other",
     }
 }

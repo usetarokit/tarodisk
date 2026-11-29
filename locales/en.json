@@ -425,6 +425,7 @@
   "verdict.type.db": "Databases & Datasets",
   "verdict.type.doc": "Documents",
   "verdict.type.code": "Code & Projects",
+  "verdict.type.library": "Libraries & Runtimes",
   "verdict.type.model": "Models & Assets",
   "verdict.type.log": "Logs & Dumps",
   "verdict.type.cache": "Temp & Caches",

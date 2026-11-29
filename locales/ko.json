@@ -425,6 +425,7 @@
   "verdict.type.db": "데이터베이스 및 데이터셋",
   "verdict.type.doc": "문서",
   "verdict.type.code": "코드 및 프로젝트",
+  "verdict.type.library": "라이브러리 및 런타임",
   "verdict.type.model": "모델 및 리소스",
   "verdict.type.log": "로그 및 덤프",
   "verdict.type.cache": "임시 및 캐시",

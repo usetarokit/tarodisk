@@ -17,7 +17,7 @@ import windows
 from i18n import t
 
 GREEN, AMBER, RED = 'green', 'amber', 'red'
-RULES_VERSION = 1
+RULES_VERSION = 2  # bump whenever classification changes, so incremental caches are rebuilt
 LEGACY_VERDICTS = {'可刪除': GREEN, '看情況': AMBER, '不能刪': RED}
 LEVEL = {GREEN: 'green', AMBER: 'amber', RED: 'red'}
 DAY = 86400
@@ -48,17 +48,21 @@ FILE_TYPES = {
     'photo': 'jpg jpeg png gif webp heic heif tiff raw dng cr2 nef arw psd psb ai svg',
     'audio': 'mp3 wav flac aac m4a ogg opus aiff',
     'archive': 'zip rar 7z tar gz bz2 xz zst tgz',
-    'installer': 'iso img msi msix msixbundle appx exe cab',
+    'installer': 'iso img msi msix msixbundle appx exe cab apk aab xapk apks',
     'vm': 'vhd vhdx vmdk vdi qcow qcow2 ova ovf avhdx',
     'backup': 'bak backup tib wim esd pst ost bkf',
     'db': 'db sqlite sqlite3 mdb accdb ldf mdf sql parquet h5 feather csv arrow npy npz',
     'doc': 'pdf doc docx ppt pptx xls xlsx txt md rtf odt epub',
-    'code': 'py js ts tsx c cpp cs rs go json ipynb sln blend prproj aep drp',
-    'model': 'gguf safetensors sft pt onnx ckpt pth pak bundle asset unitypackage',
-    'log': 'log dmp mdmp etl hdmp',
+    'code': ('py js ts tsx c cpp cs rs go json ipynb sln blend prproj aep drp '
+             'h hpp hh hxx cc cxx java kt kts dart pyi pyx map wasm dill snapshot dex class '
+             'html htm css scss xml yaml yml toml gradle'),
+    # Compiled code that programs load: DLLs, Python/Node extensions, Java archives, static libraries.
+    'library': 'dll pyd so dylib lib a jar jmod aar rlib rmeta node',
+    'model': 'gguf safetensors sft pt onnx ckpt pth pak bundle asset unitypackage tflite ort mlmodel',
+    'log': 'log dmp mdmp etl hdmp jsonl',
 }
 TYPE_CODES = ('game', 'video', 'photo', 'audio', 'archive', 'installer', 'vm', 'backup',
-              'db', 'doc', 'code', 'model', 'log', 'cache', 'system', 'other')
+              'db', 'doc', 'code', 'library', 'model', 'log', 'cache', 'system', 'other')
 TYPE_CODE_SET = frozenset(TYPE_CODES)
 GAME_EXT = frozenset(f'.{ext}' for ext in FILE_TYPES['game'].split())
 EXTENSIONS = {f'.{ext}': kind for kind, extensions in FILE_TYPES.items() for ext in extensions.split()}
@@ -322,7 +326,8 @@ class Judge:
                 position = index + 1 + skip
                 title = original[position] if position < len(original) else ''
                 info['game'] = t('verdict.game_titled', platform=platform, title=title) if title else t('verdict.game', platform=platform)
-            if part == 'hub' and index and parts[index - 1] == 'huggingface' and len(parts) > index + 1:
+            # Any Hugging Face hub cache: ~/.cache/huggingface/hub, or HF_HOME set elsewhere (…\hf_home\hub).
+            if part == 'hub' and index and len(parts) > index + 1:
                 repo = parts[index + 1]
                 if repo.startswith(('models--', 'datasets--', 'spaces--')):
                     kind, _, name = original[index + 2].partition('--')
@@ -459,7 +464,9 @@ class Judge:
         if kind_code == 'db':
             return kind, t('verdict.db_what', cloud=cloud), AMBER, self._t_db_reason
         personal_key = info.get('personal')
-        location = self._t_personal.get(personal_key, self._t_other_label) if personal_key else self._t_other_label
+        # Outside personal folders say what kind of file it is (a library, a log…) rather than just "other".
+        fallback = self._t_type_labels.get(kind_code, self._t_other_label)
+        location = self._t_personal.get(personal_key, fallback) if personal_key else fallback
         return kind, f'{location}{cloud}', AMBER, self._t_fallback_reason
 
     def export_config(self):

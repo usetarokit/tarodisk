@@ -3540,7 +3540,8 @@ class App:
         if (self.db is None and self.mode != 'models') or self.job:
             return
         path = filedialog.asksaveasfilename(parent=self.root, defaultextension='.csv',
-                                            filetypes=[(t('export.csv_type'), '*.csv')], initialfile='disk-inspector.csv')
+                                            filetypes=[(t('export.csv_type'), '*.csv')],
+                                            initialfile=f"tarodisk-{self.mode}-{time.strftime('%Y%m%d')}.csv")
         if not path:
             return
         columns, sql, values = self.query()
