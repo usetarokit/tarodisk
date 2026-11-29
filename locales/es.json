@@ -426,6 +426,7 @@
   "verdict.type.doc": "Documentos",
   "verdict.type.code": "Código y proyectos",
   "verdict.type.library": "Bibliotecas y entornos de ejecución",
+  "verdict.type.font": "Fuentes",
   "verdict.type.model": "Modelos y recursos",
   "verdict.type.log": "Registros y volcados",
   "verdict.type.cache": "Temporales y cachés",

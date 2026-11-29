@@ -426,6 +426,7 @@
   "verdict.type.doc": "文件",
   "verdict.type.code": "程式與專案",
   "verdict.type.library": "程式庫與執行元件",
+  "verdict.type.font": "字型",
   "verdict.type.model": "模型與資源",
   "verdict.type.log": "日誌與傾印",
   "verdict.type.cache": "暫存與快取",

@@ -426,6 +426,7 @@
   "verdict.type.doc": "文档",
   "verdict.type.code": "代码与项目",
   "verdict.type.library": "程序库与运行组件",
+  "verdict.type.font": "字体",
   "verdict.type.model": "模型与资源",
   "verdict.type.log": "日志与转储",
   "verdict.type.cache": "临时与缓存",

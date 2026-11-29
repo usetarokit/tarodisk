@@ -426,6 +426,7 @@
   "verdict.type.doc": "ドキュメント",
   "verdict.type.code": "コード・プロジェクト",
   "verdict.type.library": "ライブラリ・ランタイム",
+  "verdict.type.font": "フォント",
   "verdict.type.model": "モデル・アセット",
   "verdict.type.log": "ログ・ダンプ",
   "verdict.type.cache": "一時ファイル・キャッシュ",

@@ -220,6 +220,13 @@ def date(value):
         return str(value)
 
 
+def drill_origin(mode, folder, kind, age):
+    """The page a filtered file list was opened from (types, age or overview), or None."""
+    if mode != 'all':
+        return None
+    return 'types' if kind is not None else 'age' if age is not None else 'overview' if folder is not None else None
+
+
 def button(parent, title, action, primary=False):
     return ttk.Button(parent, text=title, command=action, style='Primary.TButton' if primary else 'TButton')
 
@@ -1831,8 +1838,10 @@ class App:
         self.hide_chart_tooltip()
         self.viz_chart.hide_tooltip()
         self.active_page = mode
+        # The file list opened from a type, an age band or a folder stays under that page in the sidebar.
+        origin = drill_origin(mode, folder, kind, age)
         for key, widget in self.nav.items():
-            widget.configure(bg=NAV_HOVER if key == mode else NAV)
+            widget.configure(bg=NAV_HOVER if key == (origin or mode) else NAV)
         if mode in PAGE_KEYS:
             self.scan_view.pack_forget()
             for page in self.pages.values():
@@ -1858,6 +1867,8 @@ class App:
             self.query_text = ''
         font = ui_font()
         title, subtitle = modes()[mode]
+        if origin is not None:
+            title = modes()[origin][0]  # "File types › Libraries", not "All files": the breadcrumb names the filter
         self.title.configure(text=title)
         self.subtitle.configure(text=subtitle)
         for child in self.criteria.winfo_children():
@@ -1887,7 +1898,8 @@ class App:
         if mode == 'overview':
             self.chart.pack(fill='x', pady=(0, 8), before=self.table_frame)
         elif mode in VIZ_MODES:
-            self.viz_chart.clear()
+            # A slim "calculating" line until the numbers arrive, not the previous chart's empty frame.
+            self.viz_chart.show_loading(t('label.calculating'))
             self.viz_chart.pack(fill='x', pady=(0, 8), before=self.table_frame)
         if mode == 'growth':
             ttk.Label(self.criteria, text=t('label.baseline')).pack(side='left', padx=(0, 4))

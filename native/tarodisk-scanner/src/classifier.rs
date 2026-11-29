@@ -168,6 +168,8 @@ pub struct FolderInfo {
     pub lmstudio: bool,
     pub depth: usize,
     pub has_docker_part: bool,
+    /// Type for files the rules leave as "other" here (a browser cache, a .git folder...).
+    pub other_hint: &'static str,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -441,6 +443,7 @@ impl Classifier {
             lmstudio: false,
             depth: parts.len(),
             has_docker_part: false,
+            other_hint: other_kind_hint(parts),
         };
         self.populate_segments(original, parts, &mut info);
         info
@@ -631,7 +634,39 @@ impl Classifier {
         }
     }
 
+    /// The rules decide the verdict; a file they leave as "other" then gets a better type from its
+    /// extension or folder, without changing that verdict. Mirrors verdict.Judge.judge.
     pub fn judge<'a>(
+        &'a self,
+        name: &str,
+        lower: &str,
+        ext: &str,
+        size: i64,
+        mtime_ns: i64,
+        info: &'a FolderInfo,
+    ) -> (&'static str, Cow<'a, str>, AdviceCode, Cow<'a, str>, bool) {
+        let result = self.judge_rules(name, lower, ext, size, mtime_ns, info);
+        if result.0 != "other" {
+            return result;
+        }
+        let better = kind_only_ext(ext)
+            .unwrap_or(if lower.contains(".so.") { "library" } else { info.other_hint });
+        if better == "other" {
+            return result;
+        }
+        let (_, what, advice, reason, flag) = result;
+        let what = if what.as_ref() == self.strings.other_label.as_str() {
+            match self.strings.type_labels.get(better) {
+                Some(label) => Cow::Borrowed(label.as_str()),
+                None => what,
+            }
+        } else {
+            what
+        };
+        (better, what, advice, reason, flag)
+    }
+
+    fn judge_rules<'a>(
         &'a self,
         name: &str,
         lower: &str,
@@ -1212,6 +1247,40 @@ pub fn is_build_ext(ext: &str) -> bool {
             | ".exp"
             | ".lastbuildstate"
     )
+}
+
+/// Only consulted for files the rules leave as "other": names the type, never changes the verdict.
+pub fn kind_only_ext(ext: &str) -> Option<&'static str> {
+    Some(match ext {
+        ".odl" | ".odlgz" | ".aodl" | ".odlsent" | ".evtx" => "log",
+        ".msp" | ".msu" | ".nupkg" | ".vsix" | ".appxbundle" => "installer",
+        ".asar" | ".winmd" => "library",
+        ".sys" | ".mui" | ".mun" | ".cat" | ".inf" | ".pri" | ".vdm" | ".lkg" => "system",
+        ".ttf" | ".ttc" | ".otf" | ".woff" | ".woff2" | ".fon" => "font",
+        ".onnxe" | ".onemodel" | ".model" => "model",
+        ".edb" | ".db-wal" | ".db-shm" | ".sqlite-wal" | ".sqlite-shm" | ".ldb" => "db",
+        ".mjs" | ".cjs" | ".pdb" => "code",
+        ".old" => "backup",
+        _ => return None,
+    })
+}
+
+/// Type for files left as "other" in a folder with these lowercase parts; the deepest match wins.
+pub fn other_kind_hint(parts: &[String]) -> &'static str {
+    let mut hint = "other";
+    for (index, part) in parts.iter().enumerate() {
+        hint = match part.as_str() {
+            "package" if index > 0 && parts[index - 1] == "steam" => "installer",
+            ".git" => "code",
+            "cache" | "cache_data" | "code cache" | "gpucache" | "service worker" | "shadercache"
+            | "dawncache" | "grshadercache" => "cache",
+            "crx_cache" => "installer",
+            "indexeddb" | "local storage" | "session storage" => "db",
+            "winsxs" | "driverstore" | "system32" => "system",
+            _ => hint,
+        };
+    }
+    hint
 }
 
 pub fn ext_kind(ext: &str) -> &'static str {

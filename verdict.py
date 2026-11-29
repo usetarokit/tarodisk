@@ -17,7 +17,7 @@ import windows
 from i18n import t
 
 GREEN, AMBER, RED = 'green', 'amber', 'red'
-RULES_VERSION = 2  # bump whenever classification changes, so incremental caches are rebuilt
+RULES_VERSION = 3  # bump whenever classification changes, so incremental caches are rebuilt
 LEGACY_VERDICTS = {'可刪除': GREEN, '看情況': AMBER, '不能刪': RED}
 LEVEL = {GREEN: 'green', AMBER: 'amber', RED: 'red'}
 DAY = 86400
@@ -62,7 +62,39 @@ FILE_TYPES = {
     'log': 'log dmp mdmp etl hdmp jsonl',
 }
 TYPE_CODES = ('game', 'video', 'photo', 'audio', 'archive', 'installer', 'vm', 'backup',
-              'db', 'doc', 'code', 'library', 'model', 'log', 'cache', 'system', 'other')
+              'db', 'doc', 'code', 'library', 'font', 'model', 'log', 'cache', 'system', 'other')
+# Only consulted for files the rules leave as "other": they name the type, never change the verdict.
+KIND_ONLY_EXT = {f'.{ext}': kind for kind, extensions in {
+    'log': 'odl odlgz aodl odlsent evtx',
+    'installer': 'msp msu nupkg vsix appxbundle',
+    'library': 'asar winmd',
+    'system': 'sys mui mun cat inf pri vdm lkg',
+    'font': 'ttf ttc otf woff woff2 fon',
+    'model': 'onnxe onemodel model',
+    'db': 'edb db-wal db-shm sqlite-wal sqlite-shm ldb',
+    'code': 'mjs cjs pdb',
+    'backup': 'old',
+}.items() for ext in extensions.split()}
+# Folder names that say what an extensionless or hash-named file is; the deepest match wins.
+OTHER_FOLDER_KINDS = {
+    '.git': 'code',
+    'cache': 'cache', 'cache_data': 'cache', 'code cache': 'cache', 'gpucache': 'cache',
+    'service worker': 'cache', 'shadercache': 'cache', 'dawncache': 'cache', 'grshadercache': 'cache',
+    'crx_cache': 'installer',
+    'indexeddb': 'db', 'local storage': 'db', 'session storage': 'db',
+    'winsxs': 'system', 'driverstore': 'system', 'system32': 'system',
+}
+
+
+def other_kind_hint(parts):
+    """Type for files left as "other" in the folder with these (lowercase) parts."""
+    hint = 'other'
+    for index, part in enumerate(parts):
+        if part == 'package' and index and parts[index - 1] == 'steam':
+            hint = 'installer'  # Steam client update packages
+        else:
+            hint = OTHER_FOLDER_KINDS.get(part, hint)
+    return hint
 TYPE_CODE_SET = frozenset(TYPE_CODES)
 GAME_EXT = frozenset(f'.{ext}' for ext in FILE_TYPES['game'].split())
 EXTENSIONS = {f'.{ext}': kind for kind, extensions in FILE_TYPES.items() for ext in extensions.split()}
@@ -290,7 +322,7 @@ class Judge:
         location = normal(folder)
         original = Path(folder).parts
         parts = tuple(part.lower() for part in Path(location).parts[1:])
-        info = {'parts': parts}
+        info = {'parts': parts, 'other_hint': other_kind_hint(parts)}
         if any(within(location, root) for root in self.shader_roots):
             info['cache'] = (AMBER, self.shader_target)
         else:
@@ -378,11 +410,28 @@ class Judge:
         return info
 
     def judge(self, path, meta, folder=None, name=None, ext=None, *, lower=None, info=None):
-        """Return (kind, what, verdict, reason)."""
+        """Return (kind, what, verdict, reason).
+
+        The rules decide the verdict; a file they leave as "other" then gets a better type from its
+        extension or folder (a browser cache, a .git folder…), without changing that verdict.
+        """
         path = os.fspath(path)
         name = name or os.path.basename(path)
         lower = name.lower() if lower is None else lower
         ext = os.path.splitext(lower)[1] if ext is None else ext
+        if info is None:
+            info = self.folder(folder or os.path.dirname(path))
+        kind, what, advice, reason = self._judge_rules(path, meta, folder, name, ext, lower=lower, info=info)
+        if kind != 'other':
+            return kind, what, advice, reason
+        better = KIND_ONLY_EXT.get(ext) or ('library' if '.so.' in lower else info.get('other_hint', 'other'))
+        if better == 'other':
+            return kind, what, advice, reason
+        if what == self._t_other_label:
+            what = self._t_type_labels.get(better, what)
+        return better, what, advice, reason
+
+    def _judge_rules(self, path, meta, folder, name, ext, *, lower, info):
         kind_code = EXTENSIONS.get(ext, 'other')
         kind = kind_code
         if info is None:

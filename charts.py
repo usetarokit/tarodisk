@@ -274,6 +274,7 @@ class ChartCanvas(tk.Canvas):
         defaults.update(kwargs)
         super().__init__(master, height=px(master, height), **defaults)
         self._spec = None
+        self._loading = None  # (text, height) shown until a chart arrives
         self._hits = {}
         self._hit_meta = {}
         self._tooltips = {}
@@ -334,6 +335,7 @@ class ChartCanvas(tk.Canvas):
 
     def clear(self):
         self._spec = None
+        self._loading = None
         self._hits.clear()
         self._hit_meta.clear()
         self._tooltips.clear()
@@ -344,6 +346,19 @@ class ChartCanvas(tk.Canvas):
         self.configure(cursor='')
         self.delete('all')
         self.hide_tooltip()
+
+    def show_loading(self, text, height=40):
+        """A short placeholder while the chart's numbers are computed, instead of a blank box the
+        size of whatever chart was shown before. Any chart setter replaces it."""
+        self.clear()
+        self._loading = (text, height)
+        self._redraw()
+
+    def _draw_loading(self):
+        text, height = self._loading
+        self._set_height(self._px(height))
+        self.create_text(self._px(12), self._px(height) / 2, text=text, anchor='w', fill=MUTED,
+                         font=(ui_font(), 9))
 
     # ------------------------------------------------------------------
     # Public chart setters
@@ -593,6 +608,8 @@ class ChartCanvas(tk.Canvas):
         self.hide_tooltip()
 
         if self._spec is None:
+            if self._loading is not None:
+                self._draw_loading()
             return
 
         canvas_w = int(width) if width is not None else self.winfo_width()
