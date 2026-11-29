@@ -51,6 +51,11 @@ KOFI_URL = 'https://ko-fi.com/M4H82A8SOS'
 BRAND_ASSETS = i18n.resource_path('assets')
 PAGE = 250
 PAGE_KEYS = {'dashboard', 'quick', 'projects', 'ai', 'games', 'settings', 'about'}
+# Largest top-level folders of one drive, for the folder maps drawn under each drive on the drive list.
+DRIVE_CHILDREN_NORMALIZED = ('SELECT path, size, count FROM folders_raw WHERE parent_id = '
+                             '(SELECT id FROM folders_raw WHERE path=?) AND size > 0 ORDER BY size DESC LIMIT 16')
+DRIVE_CHILDREN = 'SELECT path, size, count FROM folders WHERE parent = ? AND size > 0 ORDER BY size DESC LIMIT 16'
+DRIVE_MAPS_ALWAYS_OPEN = 2  # up to this many drives every map is shown; with more, a click opens one
 VIZ_MODES = {'types', 'age', 'models', 'large', 'dupes', 'downloads', 'old', 'all', 'growth', 'plan'}
 VERDICT_COLORS = {verdict.GREEN: ('#14532d', '#e8f7ee'), verdict.AMBER: ('#7c4a03', '#fff5e3'),
                   verdict.RED: ('#8b1d1d', '#fdeceb')}
@@ -644,6 +649,8 @@ class App:
         self.update_checking = False
         self.chart_expanded = False
         self.chart_parent_total = 0
+        self.drive_children = {}  # drive path -> [(folder path, size, count)] for the drive list's maps
+        self.expanded_drives = set()  # with three or more drives, the ones whose map is open
         self.is_admin = cleaners.is_admin()
         self.mft_chip = None
         self.root.title(self.window_title())
@@ -1366,10 +1373,13 @@ class App:
             if self.closing:
                 continue
             if event == 'view':
-                token, columns, rows, chart, preserve = value
+                token, columns, rows, chart, preserve, children = value
                 if token == self.view_token:
                     label = self.count_label(self.page_count[1]) if not self.loading_count else (
                         t('page.counting', page=self.page + 1) if rows or self.page else '')
+                    if children != self.drive_children:
+                        self.drive_children = children
+                        preserve = False  # the drive maps changed: redraw even if the table did not
                     self.render_view(columns, rows, chart, preserve, label)
                 continue
             if event == 'count':
@@ -2374,7 +2384,14 @@ class App:
                         ).fetchall()
                 else:
                     chart = []
-                self.events.put(('view', (token, columns, rows, chart, preserve_scroll)))
+                # On the drive list each drive also gets a map of its largest top-level folders.
+                children = {}
+                if mode == 'overview' and folder is None and chart and all(is_drive_root(row['path']) for row in chart):
+                    for row in chart:
+                        children[row['path']] = [tuple(child) for child in connection.execute(
+                            DRIVE_CHILDREN_NORMALIZED if engine.is_normalized(connection) else DRIVE_CHILDREN,
+                            (row['path'],)).fetchall()]
+                self.events.put(('view', (token, columns, rows, chart, preserve_scroll, children)))
                 if cached is None and (rows or page):
                     total = connection.execute(f'SELECT count(*) FROM ({statement})', values).fetchone()[0]
                     self.events.put(('count', (token, count_key, total)))
@@ -3027,6 +3044,12 @@ class App:
                               title=label, subtitle=pretty(item['size']), tag=tag, font=font, scale=unit,
                               share=item['size'] / level_total, weight=item['size'] / largest)
 
+    def drive_maps_open(self, paths):
+        """Which drives show their folder map: all of them for one or two drives, else the clicked ones."""
+        if len(paths) <= DRIVE_MAPS_ALWAYS_OPEN:
+            return set(paths)
+        return self.expanded_drives & set(paths)
+
     def draw_drive_chart(self, font, unit):
         drives_info = []
         for row in self.chart_data:
@@ -3036,31 +3059,49 @@ class App:
         if not drives_info:
             return
         drives_info.sort(key=lambda item: item[0]['path'].upper())
-        row_h = unit(50 if self.short_window else 56)
-        header_h = unit(30)
-        legend_h = unit(24)
-        desired_h = min(unit(310), header_h + len(drives_info) * row_h + legend_h + unit(6))
+        paths = [item[0]['path'] for item in drives_info]
+        open_maps = self.drive_maps_open(paths)
+        toggles = len(paths) > DRIVE_MAPS_ALWAYS_OPEN
+        row_h = unit(38 if self.short_window else 42)
+        map_h = unit((60 if len(open_maps) > 1 else 90) if self.short_window
+                     else (100 if len(open_maps) > 1 else 150) if self.compact
+                     else (120 if len(open_maps) > 1 else 170))
+        map_gap = unit(8)
+        header_h = unit(28)
+        legend_h = unit(22)
+        desired_h = header_h + len(drives_info) * row_h + legend_h + unit(4)
+        desired_h += sum(map_h + map_gap for path in paths if path in open_maps)
         if int(self.chart.cget('height')) != desired_h:
             self.chart.configure(height=desired_h)
 
-        self.chart.create_text(unit(12), unit(9), text=t('chart.drives_title'), anchor='nw', fill=MUTED, font=(font, 9))
+        title = t('chart.drives_title_toggle') if toggles else t('chart.drives_title')
+        self.chart.create_text(unit(12), unit(8), text=title, anchor='nw', fill=MUTED, font=(font, 9))
         canvas_w = self.chart.winfo_width()
         if canvas_w < unit(140):
             return
 
         max_total = max(item[1] for item in drives_info)
         pad_x = unit(14)
+        indent = unit(18)  # each drive's folder map sits a step in from its bar
         max_bar_w = max(unit(100), canvas_w - pad_x * 2)
-        bar_h = unit(16 if self.short_window else 18)
+        bar_h = unit(12 if self.short_window else 14)
 
+        y0 = header_h
         for index, (row, d_total, d_used, d_free, d_pct) in enumerate(drives_info):
             tag = f'drive{index}'
-            self.chart_paths[tag] = row['path']
-            name = self.drive_display_name(row['path'])
+            path = row['path']
+            is_open = path in open_maps
+            if toggles:
+                self.chart_special_actions[tag] = ('toggle_drive', path)
+            else:
+                self.chart_paths[tag] = path
+            name = self.drive_display_name(path)
+            if toggles:
+                name = ('▾ ' if is_open else '▸ ') + name
             scanned = row['size']
             self.chart_tooltips[tag] = t(
                 'chart.tooltip_drive',
-                name=name,
+                name=self.drive_display_name(path),
                 total=pretty(d_total),
                 used=pretty(d_used),
                 pct=d_pct * 100,
@@ -3068,47 +3109,45 @@ class App:
                 scanned=pretty(scanned),
                 count=row['count'],
             )
-            y0 = header_h + index * row_h
             # Hoverable row hit area
             self.chart.create_rectangle(
-                unit(6), y0, canvas_w - unit(6), y0 + row_h - unit(4),
+                unit(6), y0, canvas_w - unit(6), y0 + row_h - unit(3),
                 fill=PANEL, outline='', tags=(tag, f'{tag}_bg')
             )
-            # Top label row: drive name on left, capacity breakdown on right
-            self.chart.create_text(pad_x, y0 + unit(5), text=name, anchor='nw', fill=INK,
+            # Label row: drive name on the left, capacity breakdown on the right
+            self.chart.create_text(pad_x, y0 + unit(3), text=name, anchor='nw', fill=INK,
                                    font=(font, 9, 'bold'), tags=(tag,))
             stats_color = usage_color(d_pct) if d_pct >= 0.75 else MUTED
             stats_text = t('chart.drive_stats', used=pretty(d_used), pct=d_pct * 100,
                            free=pretty(d_free), total=pretty(d_total))
-            self.chart.create_text(canvas_w - pad_x, y0 + unit(5), text=stats_text, anchor='ne',
+            self.chart.create_text(canvas_w - pad_x, y0 + unit(3), text=stats_text, anchor='ne',
                                    fill=stats_color, font=(font, 9), tags=(tag,))
 
             # Proportional track width relative to largest drive (floor 28% so small drives remain legible)
-            scale = max(0.28, d_total / max_total)
-            track_w = max_bar_w * scale
-            bar_y0 = y0 + unit(26)
+            track_w = max_bar_w * max(0.28, d_total / max_total)
+            bar_y0 = y0 + unit(22)
             bar_y1 = bar_y0 + bar_h
-
-            # Free space track
             self.chart.create_rectangle(pad_x, bar_y0, pad_x + track_w, bar_y1,
                                         fill='#ede8f2', outline='#d5cbe0', width=1, tags=(tag,))
-            # Total used segment (system / unscanned portion peeks out past scanned)
             used_w = track_w * min(1.0, d_used / d_total)
             if used_w > 1:
                 self.chart.create_rectangle(pad_x, bar_y0, pad_x + used_w, bar_y1,
                                             fill='#c7bdd4', outline='', tags=(tag,))
-            # Scanned files segment
             scanned_w = track_w * min(1.0, min(scanned, d_used) / d_total)
             if scanned_w > 1:
                 self.chart.create_rectangle(pad_x, bar_y0, pad_x + scanned_w, bar_y1,
                                             fill=usage_color(d_pct), outline='', tags=(tag,))
-            # Subtle inner percentage label inside bar if wide enough
             if scanned_w > unit(56):
                 self.chart.create_text(pad_x + unit(6), (bar_y0 + bar_y1) / 2, text=f'{d_pct * 100:.1f}%',
                                        anchor='w', fill='white', font=('Segoe UI', 8, 'bold'), tags=(tag,))
+            y0 += row_h
+            if is_open:
+                self.draw_drive_map(index, row, pad_x + indent, y0, canvas_w - pad_x - (pad_x + indent),
+                                    map_h, font, unit)
+                y0 += map_h + map_gap
 
         # Bottom compact legend
-        ly = header_h + len(drives_info) * row_h + unit(4)
+        ly = y0 + unit(2)
         lx = pad_x
         sw = unit(10)
         for fill_col, outline_col, text_key in (
@@ -3123,6 +3162,44 @@ class App:
             tid = self.chart.create_text(lx, ly, text=lbl, anchor='nw', fill=MUTED, font=(font, 8))
             bbox = self.chart.bbox(tid)
             lx = (bbox[2] if bbox else lx + unit(60)) + unit(14)
+
+    def draw_drive_map(self, index, drive_row, x, y, width, height, font, unit):
+        """Folder treemap of one drive's top level, drawn under its bar on the drive list."""
+        drive = drive_row['path']
+        children = self.drive_children.get(drive) or []
+        drive_total = drive_row['size'] or 0
+        if width < unit(60) or height < unit(18) or drive_total <= 0:
+            return
+        tiles = [{'path': path, 'size': size, 'count': count, 'label': Path(path).name or path, 'special': None}
+                 for path, size, count in children if size > 0]
+        remainder = max(0, drive_total - sum(tile['size'] for tile in tiles))
+        if remainder > 0 and remainder / drive_total >= 0.01:
+            tiles.append({'path': None, 'size': remainder, 'count': 0, 'label': t('chart.direct_and_other'),
+                          'special': ('direct_files', drive)})
+        tiles.sort(key=lambda tile: tile['size'], reverse=True)
+        if not tiles:
+            return
+        largest = tiles[0]['size'] or 1
+        rects = charts.squarify([tile['size'] for tile in tiles], x, y, width, height)
+        color_index = 0
+        for number, (tile, (tx, ty, tw, th)) in enumerate(zip(tiles, rects)):
+            if tw <= 0 or th <= 0:
+                continue
+            tag = f'dtile{index}_{number}'
+            pct = tile['size'] / drive_total * 100
+            if tile['special'] is not None:
+                color = '#8d8299'
+                self.chart_special_actions[tag] = tile['special']
+                self.chart_tooltips[tag] = f"{drive} · {tile['label']}\n{pretty(tile['size'])} ({pct:.1f}%)"
+            else:
+                color = charts.PALETTE[color_index % len(charts.PALETTE)]
+                color_index += 1
+                self.chart_paths[tag] = tile['path']
+                self.chart_tooltips[tag] = t('chart.tooltip_folder', name=tile['label'], size=pretty(tile['size']),
+                                             pct=pct, count=tile['count'])
+            charts.paint_tile(self.chart, tx, ty, tx + tw, ty + th, color=color, title=tile['label'],
+                              subtitle=pretty(tile['size']), tag=tag, font=font, scale=unit,
+                              share=tile['size'] / drive_total, weight=tile['size'] / largest)
 
     def chart_tag_at_cursor(self):
         for tag in self.chart.gettags('current'):
@@ -3195,6 +3272,11 @@ class App:
             return
         if tag in self.chart_special_actions:
             kind, target_folder = self.chart_special_actions[tag]
+            if kind == 'toggle_drive':
+                self.hide_chart_tooltip()
+                self.expanded_drives ^= {target_folder}
+                self.draw_chart()
+                return
             if kind == 'direct_files':
                 self.hide_chart_tooltip()
                 self.show('all', folder=target_folder)
@@ -3210,7 +3292,7 @@ class App:
         tag = self.chart_tag_at_cursor()
         if tag in self.chart_special_actions:
             kind, path = self.chart_special_actions[tag]
-            if kind != 'direct_files':
+            if kind not in ('direct_files', 'toggle_drive'):
                 return
         else:
             path = self.chart_paths.get(tag)
