@@ -156,3 +156,27 @@ class ShaderMigrationTests(unittest.TestCase):
                         self.assertEqual(db.execute('SELECT kind, advice FROM files ORDER BY id').fetchall(),
                                          [('cache', 'amber'), ('other', 'red')])
                         self.assertEqual(db.execute('SELECT count(*) FROM plan').fetchone()[0], 0)
+
+
+class ScanSpeedHintTests(unittest.TestCase):
+    def setUp(self):
+        import i18n
+        i18n.init('en')
+
+    def test_duration_text_reads_as_a_length_of_time(self):
+        self.assertEqual(app.duration_text(10.84), '10.8 s')
+        self.assertEqual(app.duration_text(76), '1 min 16 s')
+
+    def test_hint_uses_speeds_measured_on_this_pc(self):
+        rates = {'walk': 2_400_000 / 76, 'mft': 2_400_000 / 11}
+        self.assertEqual(app.scan_speed_hint(rates, 2_400_000, is_admin=False, fast_on=True),
+                         'Standard scan ~1 min 16 s → MFT fast scan ~11.0 s')
+        self.assertEqual(app.scan_speed_hint(rates, 2_400_000, is_admin=True, fast_on=True),
+                         '~7× faster than a standard scan')
+        self.assertEqual(app.scan_speed_hint({'walk': 2_400_000 / 76}, 2_400_000, is_admin=False, fast_on=True),
+                         'Standard scan ~1 min 16 s; MFT fast scan is usually several times faster')
+
+    def test_hint_without_measurements(self):
+        self.assertEqual(app.scan_speed_hint(None, 0, is_admin=False, fast_on=True),
+                         'MFT fast scan is usually several times faster')
+        self.assertIsNone(app.scan_speed_hint({}, 100, is_admin=True, fast_on=True))

@@ -220,6 +220,31 @@ def date(value):
         return str(value)
 
 
+def duration_text(seconds):
+    """'10.8 s' under a minute, '1 min 16 s' above: a length of time, never mistaken for a clock time."""
+    if seconds < 60:
+        return t('time.seconds', seconds=seconds)
+    minutes, rest = divmod(round(seconds), 60)
+    return t('time.min_sec', minutes=minutes, seconds=rest)
+
+
+def scan_speed_hint(rates, files, *, is_admin, fast_on):
+    """What switching to the MFT fast scan would save, from speeds measured on this PC when known.
+
+    rates: {'mft': files/s, 'walk': files/s} from earlier complete drive scans. None when there is
+    nothing worth saying (fast scan already in use and no measured comparison).
+    """
+    mft, walk = (rates or {}).get('mft'), (rates or {}).get('walk')
+    known = bool(mft and walk and mft > walk)
+    if is_admin and fast_on:
+        return t('mft.speed_gain', times=max(2, round(mft / walk))) if known else None
+    if known and files:
+        return t('mft.speed_compare', walk=duration_text(files / walk), mft=duration_text(files / mft))
+    if walk and files:
+        return t('mft.speed_walk_only', walk=duration_text(files / walk))
+    return t('mft.speed_generic')
+
+
 def drill_origin(mode, folder, kind, age):
     """The page a filtered file list was opened from (types, age or overview), or None."""
     if mode != 'all':
@@ -1112,12 +1137,20 @@ class App:
         for child in chip.winfo_children():
             child.destroy()
         font = ui_font()
-        if not self.fast_scan.get():
+        fast_on = bool(self.fast_scan.get())
+        hint = scan_speed_hint(i18n.read_settings().get('scan_rates'), self.count,
+                               is_admin=self.is_admin, fast_on=fast_on)
+        if not fast_on:
             tk.Label(chip, text=t('mft.status_off'), bg=BG, fg=MUTED, font=(font, 8)).pack(side='left')
         elif self.is_admin:
             tk.Label(chip, text='● ' + t('mft.status_ready'), bg=BG, fg='#18794e', font=(font, 8, 'bold')).pack(side='left')
         else:
             tk.Label(chip, text='● ' + t('mft.status_need_admin'), bg=BG, fg='#a15c07', font=(font, 8, 'bold')).pack(side='left')
+        if hint:
+            # The time saved is what makes people switch, so it gets its own highlighted pill.
+            tk.Label(chip, text='⚡ ' + hint, bg=PALE, fg=ACCENT, font=(font, 8, 'bold'),
+                     padx=px(self.root, 6), pady=px(self.root, 1)).pack(side='left', padx=(px(self.root, 6), 0))
+        if fast_on and not self.is_admin:
             button(chip, t('admin.relaunch'), self.relaunch_as_admin).pack(side='left', padx=(px(self.root, 6), 0))
 
     def auto_update_check(self):
@@ -1323,7 +1356,7 @@ class App:
     def scan_clock(self):
         text = t('status.scan_elapsed', elapsed=clock(time.monotonic() - self.scan_started))
         if self.scan_previous:
-            text += ' · ' + t('status.scan_previous', previous=clock(self.scan_previous))
+            text += ' · ' + t('status.scan_previous', previous=duration_text(self.scan_previous))
         return text
 
     def show_scan_status(self):
@@ -1617,7 +1650,14 @@ class App:
         modes = ' ｜ '.join(f'{root} {method}' for root, method in methods.items()) or scope
         summary = t('status.scan_summary', label=label, elapsed=elapsed, skipped=skipped, modes=modes)
         if self.scan_previous and not stopped:
-            summary += ' · ' + t('status.scan_previous', previous=clock(self.scan_previous))
+            summary += ' · ' + t('status.scan_previous', previous=duration_text(self.scan_previous))
+        if not stopped and count and elapsed > 0 and choice != 'custom':
+            # Remember how fast each method runs on this PC, so the MFT chip can show real numbers.
+            method = 'mft' if self.scan_fast and self.is_admin else 'walk'
+            rates = dict(i18n.read_settings().get('scan_rates') or {})
+            rates[method] = count / elapsed
+            i18n.update_settings(scan_rates=rates)
+            self.root.after_idle(self.update_mft_status)
         if not stopped and not keep_db:
             summary += ' · ' + t('settings.session_mode_badge')
         self.status.set(summary)

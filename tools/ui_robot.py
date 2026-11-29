@@ -577,7 +577,7 @@ def scenario_scan_a_folder_shows_time_and_compares_with_the_last_full_scan(robot
     assert robot.app.next_bar.winfo_manager(), 'next steps gone after returning to the overview'
     robot.click(robot.app.scan_button)
     robot.idle()
-    previous = t('status.scan_previous', previous=devpages.clock(meta['elapsed']))
+    previous = t('status.scan_previous', previous=disk_app.duration_text(meta['elapsed']))
     assert previous in robot.app.status.get(), f'no comparison with the last scan: {robot.app.status.get()}'
 
 
