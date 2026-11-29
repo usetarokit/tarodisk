@@ -95,6 +95,9 @@ class Dashboard(Page):
         self.refresh_queue = []
         self.refresh_step = None
         self.refresh_started = False
+        self.refresh_began = None  # time.monotonic() when "Refresh all" started
+        self.refresh_label = ''
+        self.refresh_tick_job = None
         self.step_ran = False
         self.step_states = {}
         self.trend_key = None
@@ -165,6 +168,7 @@ class Dashboard(Page):
         self.cancel.clear()
         self.refresh_queue = list(REFRESH_STEPS)
         self.step_states = {key: 'wait' for key in REFRESH_STEPS}
+        self.refresh_began = time.monotonic()
         self.refresh_button.state(['disabled'])
         self.stop_button.state(['!disabled'])
         self.show_strip()
@@ -189,8 +193,9 @@ class Dashboard(Page):
         self.step_states[self.refresh_step] = 'run'
         self.paint_strip()
         number = len(REFRESH_STEPS) - len(self.refresh_queue)
-        self.status.set(t('dash.refreshing', current=number, total=len(REFRESH_STEPS),
-                          name=step_title(self.refresh_step)))
+        self.refresh_label = t('dash.refreshing', current=number, total=len(REFRESH_STEPS),
+                               name=step_title(self.refresh_step))
+        self.tick_refresh()
         self.app.page_for(self.refresh_step)
         self.update()
         self.root.after(STEP_MS, self.watch_step)
@@ -233,15 +238,33 @@ class Dashboard(Page):
             page.start()
         return page.busy
 
+    def refresh_elapsed(self):
+        return devpages.clock(time.monotonic() - self.refresh_began) if self.refresh_began is not None else ''
+
+    def tick_refresh(self):
+        """Show how long "Refresh all" has been running, also while a step reports nothing."""
+        if self.refresh_tick_job is not None:
+            self.root.after_cancel(self.refresh_tick_job)
+            self.refresh_tick_job = None
+        if self.refresh_step is None or self.app.closing or not self.frame.winfo_exists():
+            return
+        if not self.cancel.is_set():
+            self.status.set(f"{self.refresh_label} · {t('status.scan_elapsed', elapsed=self.refresh_elapsed())}")
+        self.refresh_tick_job = self.root.after(1000, self.tick_refresh)
+
     def end_refresh(self):
         running = self.refresh_step is not None
         self.refresh_queue = []
         self.refresh_step = None
+        if self.refresh_tick_job is not None:
+            self.root.after_cancel(self.refresh_tick_job)
+            self.refresh_tick_job = None
         self.refresh_button.state(['!disabled'])
         self.stop_button.state(['disabled'])
         if running and not self.app.closing:
-            self.status.set(t('dash.refresh_stopped') if self.cancel.is_set()
-                            else t('dash.refresh_done', when=stamp(time.time())))
+            took = t('status.took', elapsed=self.refresh_elapsed())
+            self.status.set(f"{t('dash.refresh_stopped')} · {took}" if self.cancel.is_set()
+                            else f"{t('dash.refresh_done', when=stamp(time.time()))} {took}")
             self.paint_strip()
             self.strip_job = self.root.after(4000, self.hide_strip)
             self.update()

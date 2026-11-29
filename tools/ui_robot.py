@@ -312,9 +312,18 @@ def scenario_dashboard_starts_empty_without_scanning(robot):
 
 def scenario_refresh_all_fills_every_page(robot):
     dashboard = robot.app.pages['dashboard']
-    robot.click(dashboard.refresh_button)
-    robot.wait(lambda: dashboard.refresh_step is None and not any(p.busy for p in robot.app.pages.values()),
-               'Refresh All to finish')
+    statuses = []
+    listener = dashboard.status.trace_add('write', lambda *_: statuses.append(dashboard.status.get()))
+    try:
+        robot.click(dashboard.refresh_button)
+        robot.wait(lambda: dashboard.refresh_step is None and not any(p.busy for p in robot.app.pages.values()),
+                   'Refresh All to finish')
+    finally:
+        dashboard.status.trace_remove('write', listener)
+    elapsed = t('status.scan_elapsed', elapsed='').strip()
+    assert any(elapsed in text for text in statuses), f'no running time while refreshing: {statuses[:3]}'
+    took = t('status.took', elapsed='').strip()
+    assert took in dashboard.status.get(), f'no total time after refreshing: {dashboard.status.get()}'
     for name in ('quick', 'projects', 'aimodels', 'games'):
         assert (DATA / f'{name}.json').is_file(), f'{name} result was not saved'
     robot.nav('dashboard')
@@ -561,6 +570,11 @@ def scenario_scan_a_folder_shows_time_and_compares_with_the_last_full_scan(robot
     assert robot.app.status.get().startswith(done), f'status after the scan: {robot.app.status.get()}'
     meta = disk_app.read_scan_metadata(DATA)
     assert meta and meta['scope'] == str(SCAN_DIR) and meta.get('elapsed', 0) > 0, f'not recorded: {meta}'
+    assert robot.app.next_bar.winfo_manager(), 'no next steps offered after a finished scan'
+    robot.click(robot.button(robot.app.next_bar, t('next_steps.large')))
+    assert robot.app.mode == 'large' and not robot.app.next_bar.winfo_manager(), robot.app.mode
+    robot.nav('overview')
+    assert robot.app.next_bar.winfo_manager(), 'next steps gone after returning to the overview'
     robot.click(robot.app.scan_button)
     robot.idle()
     previous = t('status.scan_previous', previous=devpages.clock(meta['elapsed']))

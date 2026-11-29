@@ -809,6 +809,17 @@ class App:
         self.subtitle = ttk.Label(main, foreground=MUTED)
         self.subtitle.pack(fill='x', pady=(1, 7))
 
+        # After a finished scan the overview offers where to go next instead of ending on a drive list.
+        self.next_bar = tk.Frame(main, bg=PANEL, highlightthickness=1, highlightbackground=LINE)
+        tk.Label(self.next_bar, text=t('next_steps.title'), bg=PANEL, fg=INK,
+                 font=(font, BODY, 'bold')).pack(side='left', padx=(unit(10), unit(8)), pady=unit(6))
+        for index, (key, target) in enumerate((('next_steps.plan', 'plan'), ('next_steps.large', 'large'),
+                                               ('next_steps.dupes', 'dupes'), ('next_steps.dashboard', 'dashboard'))):
+            button(self.next_bar, t(key), lambda target=target: self.show(target), index == 0).pack(
+                side='left', padx=(0, unit(6)), pady=unit(6))
+        ttk.Button(self.next_bar, text='✕', width=3, command=self.dismiss_next_steps).pack(
+            side='right', padx=unit(6), pady=unit(6))
+
         self.tools = ttk.Frame(main)
         self.tools.pack(fill='x', pady=(0, 7))
         search = ttk.Entry(self.tools, textvariable=self.search, width=22)
@@ -1310,10 +1321,13 @@ class App:
         elif self.job == 'cleanup':
             elapsed = t('cleanup.elapsed_live', elapsed=clock(time.monotonic() - self.cleanup_started))
             self.status.set(f'{elapsed} · {self.cleanup_detail}')
+        elif self.job == 'compare':
+            elapsed = t('status.scan_elapsed', elapsed=clock(time.monotonic() - self.compare_started))
+            self.status.set(f'{elapsed} · {self.compare_detail}')
 
     def tick_scan(self):
         """Keep the elapsed time moving even while a stage reports nothing (reading the MFT, say)."""
-        if self.job in ('scan', 'cleanup') and not self.closing:
+        if self.job in ('scan', 'cleanup', 'compare') and not self.closing:
             self.show_scan_status()
             self.root.after(1000, self.tick_scan)
 
@@ -1331,7 +1345,10 @@ class App:
                 connection.close()
         if self.mode != 'dupes':
             self.show('dupes')
-        self.launch('compare', t('status.comparing', min_size=pretty(minimum)), task)
+        self.compare_started = time.monotonic()
+        self.compare_detail = t('status.comparing', min_size=pretty(minimum))
+        self.launch('compare', self.compare_detail, task)
+        self.tick_scan()
 
     def report(self, *data):
         self.events.put(('progress', data))
@@ -1442,7 +1459,8 @@ class App:
                     self.scan_detail = t('status.scan_progress', method=self.scan_method, rate=rate, skipped=third, path=path)
                     self.show_scan_status()
                 elif self.job == 'compare':
-                    self.status.set(t('status.compare_progress', checked=first, groups=second, path=path))
+                    self.compare_detail = t('status.compare_progress', checked=first, groups=second, path=path)
+                    self.show_scan_status()
                 elif self.job == 'cleanup':
                     self.cleanup_detail = t('status.cleanup_progress', current=first, total=second, path=path)
                     self.show_scan_status()
@@ -1485,7 +1503,8 @@ class App:
             self.dupe_issues = value[4]
             self.plan_info = None
             checked, groups, logical, skipped = self.dupe_summary
-            self.status.set(t('status.compare_done', checked=checked, groups=groups, logical=pretty(logical), skipped=skipped))
+            self.status.set(t('status.compare_done', checked=checked, groups=groups, logical=pretty(logical), skipped=skipped)
+                            + ' · ' + t('status.took', elapsed=clock(time.monotonic() - self.compare_started)))
             self.page = 0
         elif job == 'export' and event == 'done':
             self.status.set(t('export.done', count=value[0], path=value[1]))
@@ -1526,6 +1545,7 @@ class App:
             self.status.set(t('status.aborted'))
             messagebox.showerror(t('dialog.aborted'), value, parent=self.root)
         self.update_cards()
+        self.update_next_bar()
         self.refresh(preserve_scroll=preserve_scan_scroll)
         self.page_finished()
 
@@ -1567,6 +1587,7 @@ class App:
         self.growth_selected_path = None
         self.scan_date, self.partial, self.scan_scope = captured, stopped, scope
         label = t('status.scan_stopped') if stopped else t('status.scan_done')
+        self.next_steps_wanted = not stopped
         modes = ' ｜ '.join(f'{root} {method}' for root, method in methods.items()) or scope
         summary = t('status.scan_summary', label=label, elapsed=elapsed, skipped=skipped, modes=modes)
         if self.scan_previous and not stopped:
@@ -1584,6 +1605,18 @@ class App:
         settings_page = getattr(self, 'pages', {}).get('settings')
         if settings_page is not None:
             settings_page.refresh_storage()
+
+    def dismiss_next_steps(self):
+        self.next_steps_wanted = False
+        self.update_next_bar()
+
+    def update_next_bar(self):
+        show = (getattr(self, 'next_steps_wanted', False) and self.mode == 'overview'
+                and self.db is not None and not self.job)
+        if show and not self.next_bar.winfo_manager():
+            self.next_bar.pack(fill='x', pady=(0, 7), before=self.tools)
+        elif not show and self.next_bar.winfo_manager():
+            self.next_bar.pack_forget()
 
     def restore_scan(self):
         """Show the previous scan right away; a new scan only starts when the user asks."""
@@ -1811,6 +1844,7 @@ class App:
         for child in self.criteria.winfo_children():
             child.destroy()
         self.model_group = None
+        self.update_next_bar()
         self.compare_button.pack_forget()
         self.chart.pack_forget()
         self.viz_chart.hide_tooltip()
