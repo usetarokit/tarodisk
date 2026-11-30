@@ -35,6 +35,7 @@ import engine
 import gamespage
 import memory
 import native_scanner
+import scansummary
 import updates
 import verdict
 import windows
@@ -598,6 +599,7 @@ class App:
         self.root = root
         self.index_directory = Path(index_directory)
         self.database = None
+        self.summary_rows = None  # pre-added chart totals for self.database (scansummary), or None
         self.db = None
         self.pending_database = None
         self.pending_preview = None
@@ -1099,6 +1101,7 @@ class App:
             if pending is not None:
                 remove_database(pending)
         self.database = self.pending_database = self.pending_preview = self.session_scan = None
+        self.summary_rows = None
         deleted_count, freed_bytes = purge_scan_databases(self.index_directory)
         self.count = self.total = self.skipped = 0
         self.scan_date = None
@@ -1425,6 +1428,11 @@ class App:
                         preserve = False  # the drive maps changed: redraw even if the table did not
                     self.render_view(columns, rows, chart, preserve, label)
                 continue
+            if event == 'summary':
+                database, rows = value
+                if database == self.database:
+                    self.summary_rows = rows
+                continue
             if event == 'count':
                 token, key, total = value
                 self.page_count = (key, total)
@@ -1642,6 +1650,7 @@ class App:
         if self.session_scan is not None and self.session_scan != database:
             remove_database(self.session_scan)
         self.database, self.db = database, connection
+        self.start_summary(database)
         self.session_scan = database if not persist else None
         self.count, self.total, self.skipped = count, total, skipped
         self.dupe_summary, self.dupe_issues = None, []
@@ -1687,6 +1696,22 @@ class App:
         elif not show and self.next_bar.winfo_manager():
             self.next_bar.pack_forget()
 
+    def start_summary(self, database):
+        """Have the chart totals of this scan ready: from its sidecar, or added up once in the background."""
+        self.summary_rows = scansummary.load(database)
+        if self.summary_rows is not None:
+            return
+
+        def work():
+            try:
+                rows = scansummary.build(database)
+            except (OSError, sqlite3.Error):
+                return  # the charts keep adding up the database themselves
+            if rows is not None:
+                self.events.put(('summary', (database, rows)))
+
+        threading.Thread(target=work, daemon=True).start()
+
     def restore_scan(self):
         """Show the previous scan right away; a new scan only starts when the user asks."""
         if not self._keep_scan_db_enabled():
@@ -1712,6 +1737,7 @@ class App:
             connection.close()
             return
         self.database, self.db = database, connection
+        self.start_summary(database)
         self.count, self.total, self.skipped = meta['count'], meta['total'], meta['skipped']
         self.scan_date, self.partial = meta['date'], meta.get('partial', False)
         self.scan_scope = meta.get('scope', '')
@@ -2497,11 +2523,16 @@ class App:
         if connection is None:
             return None
         mode = 'age' if mode == 'old' else mode  # the File age page charts its age bands
+        # Totals added up once after the scan (scansummary), when this chart is about that scan.
+        summary = self.summary_rows if self.active_database_path == self.database else None
         norm = engine.is_normalized(connection)
         if mode == 'types':
             _, search, preview = ctx
             if preview is not None and not search:
                 return ([tuple(item) for item in preview.get('by_kind', ())], int(preview.get('total', 0)))
+            if summary is not None and not search:
+                rows = scansummary.by_kind(summary)
+                return rows, sum(size for _, size, _ in rows)
             if search:
                 cond, params = kind_search_sql(search)
                 where = f' WHERE {cond}'
@@ -2509,7 +2540,7 @@ class App:
                 where, params = '', ()
             tbl = 'files_raw' if norm else 'files'
             rows = [(r['kind'], r['size'] or 0, r['count']) for r in connection.execute(
-                f'SELECT kind, coalesce(sum(size), 0) AS size, count(*) AS count FROM {tbl}{where} GROUP BY kind ORDER BY size DESC LIMIT 8',
+                f'SELECT kind, coalesce(sum(size), 0) AS size, count(*) AS count FROM {tbl}{where} GROUP BY kind ORDER BY size DESC',
                 params,
             ).fetchall()]
             total = connection.execute(f'SELECT coalesce(sum(size), 0) FROM {tbl}{where}', params).fetchone()[0]
@@ -2518,6 +2549,8 @@ class App:
             _, cutoffs, preview = ctx
             if preview is not None:
                 return {idx: (int(pair[0]), int(pair[1])) for idx, pair in enumerate(preview.get('by_age', ()))}
+            if summary is not None:
+                return scansummary.by_age_band(summary, cutoffs)
             tbl = 'files_raw' if norm else 'files'
             bins = 'CASE WHEN mtime > ? THEN 0 WHEN mtime > ? THEN 1 WHEN mtime > ? THEN 2 ELSE 3 END'
             rows = connection.execute(
@@ -2534,6 +2567,9 @@ class App:
                     and type_filter is None and age_filter is None):
                 by_adv = preview.get('by_advice') or {}
                 return {k: (int(v[0]), int(v[1])) for k, v in by_adv.items()}
+            if summary is not None and mode == 'all' and not search and file_folder is None:
+                # All files, or the files of one type or one age band (opened from those pages).
+                return scansummary.by_advice(summary, kind=type_filter, band=age_filter, cutoffs=cutoffs)
             where, values = [], []
             use_raw = norm and not search
             ftbl = 'files_raw' if use_raw else 'files'
@@ -4082,7 +4118,7 @@ class App:
 
 
 def remove_database(path):
-    for suffix in ('', '.seal', '-wal', '-shm', '-journal'):
+    for suffix in ('', '.seal', '-wal', '-shm', '-journal', '.summary.json'):
         try:
             Path(str(path) + suffix).unlink(missing_ok=True)
         except OSError:

@@ -31,6 +31,7 @@ class ScanStateTests(unittest.TestCase):
         state.scan_fast, state.scan_previous = True, None
         state.mode, state.root, state.status = 'all', Mock(), Mock()
         state.schedule_auto_baseline = Mock()
+        state.start_summary = Mock()  # chart totals are built in the background; tested in test_scansummary
         self.state = state
 
     def make_index(self, name):
