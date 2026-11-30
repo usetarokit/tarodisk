@@ -64,5 +64,19 @@ class ScanSummaryTests(unittest.TestCase):
         self.assertFalse(scansummary.summary_path(self.db).exists())
 
 
+class PageQueryTests(unittest.TestCase):
+    def test_count_drops_only_the_top_level_sort(self):
+        self.assertEqual(app.count_statement('SELECT f.* FROM files f WHERE mtime <= ? ORDER BY size DESC, id'),
+                         'SELECT count(*) FROM (SELECT f.* FROM files f WHERE mtime <= ?)')
+        inner = 'SELECT * FROM (SELECT a FROM t ORDER BY a)'
+        self.assertEqual(app.count_statement(inner), f'SELECT count(*) FROM ({inner})')
+
+    def test_type_table_from_summary_follows_the_sort(self):
+        rows = [(1, 'video', 'amber', 100, 2), (1, 'log', 'green', 300, 1), (2, 'video', 'red', 50, 5)]
+        by_size = app.summary_type_rows(rows, ('size', True))
+        self.assertEqual([(r['kind'], r['size'], r['count']) for r in by_size], [('log', 300, 1), ('video', 150, 7)])
+        self.assertEqual([r['kind'] for r in app.summary_type_rows(rows, ('count', True))], ['video', 'log'])
+
+
 if __name__ == '__main__':
     unittest.main()

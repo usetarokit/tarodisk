@@ -222,6 +222,27 @@ def date(value):
         return str(value)
 
 
+def summary_type_rows(summary, sort):
+    """File types table rows (kind, size, count) from the scan summary, in the table's sort order."""
+    key, descending = sort
+    key = key if key in ('kind', 'size', 'count') else 'size'
+    rows = [{'kind': kind, 'size': size, 'count': count} for kind, size, count in scansummary.by_kind(summary)]
+    rows.sort(key=lambda row: (row[key], row['kind']), reverse=descending)
+    return rows
+
+
+def count_statement(statement):
+    """SELECT count(*) over a page query, without the page query's final ORDER BY.
+
+    Counting does not need the order, and keeping it made SQLite sort every matching file first:
+    8 s instead of 0.2 s for the 180k files of File age on a 2.4M-file scan.
+    """
+    cut = statement.rfind(' ORDER BY ')
+    if cut != -1 and cut > statement.rfind(')'):  # only the top-level sort, never one inside a subquery
+        statement = statement[:cut]
+    return f'SELECT count(*) FROM ({statement})'
+
+
 def duration_text(seconds):
     """'10.8 s' under a minute, '1 min 16 s' above: a length of time, never mistaken for a clock time."""
     if seconds < 60:
@@ -2446,12 +2467,19 @@ class App:
             self.render_viz(mode, self.viz_cache[1])
         else:
             self.pending_viz_key = (token, viz_key)
+        # File types without a search is a table of the per-type totals the scan summary already holds.
+        type_rows = (summary_type_rows(self.summary_rows, self.sort)
+                     if mode == 'types' and not self.query_text and self.summary_rows is not None
+                     and db_path == self.database else None)
 
         def work():
             connection = engine.connect(uri)
             self.view_connection = connection
             try:
-                rows = connection.execute(statement + ' LIMIT ? OFFSET ?', (*values, PAGE + 1, page * PAGE)).fetchall()
+                if type_rows is not None:
+                    rows = type_rows[page * PAGE:(page + 1) * PAGE + 1]
+                else:
+                    rows = connection.execute(statement + ' LIMIT ? OFFSET ?', (*values, PAGE + 1, page * PAGE)).fetchall()
                 if mode == 'overview':
                     if engine.is_normalized(connection):
                         if folder is None:
@@ -2478,12 +2506,14 @@ class App:
                             DRIVE_CHILDREN_NORMALIZED if engine.is_normalized(connection) else DRIVE_CHILDREN,
                             (row['path'],)).fetchall()]
                 self.events.put(('view', (token, columns, rows, chart, preserve_scroll, children)))
-                if cached is None and (rows or page):
-                    total = connection.execute(f'SELECT count(*) FROM ({statement})', values).fetchone()[0]
-                    self.events.put(('count', (token, count_key, total)))
+                # The chart first: it is what the page is about. The page count is only the footer.
                 if mode in VIZ_MODES and not viz_hit:
                     viz_payload = self.compute_viz(connection, mode, viz_ctx)
                     self.events.put(('viz', (token, mode, viz_payload)))
+                if cached is None and (rows or page):
+                    total = (len(type_rows) if type_rows is not None
+                             else connection.execute(count_statement(statement), values).fetchone()[0])
+                    self.events.put(('count', (token, count_key, total)))
             except sqlite3.Error:
                 pass  # interrupted by a newer view, or the index was replaced by a new scan
             finally:
@@ -3041,7 +3071,7 @@ class App:
             deadline = time.monotonic() + (0.05 if live else 1.5)
             connection.set_progress_handler(lambda: time.monotonic() >= deadline, 10000)
             try:
-                total = connection.execute(f'SELECT count(*) FROM ({statement})', values).fetchone()[0]
+                total = connection.execute(count_statement(statement), values).fetchone()[0]
             except sqlite3.OperationalError:
                 total = None
             finally:
