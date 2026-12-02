@@ -29,6 +29,7 @@ class ScanStateTests(unittest.TestCase):
         state.pending_scope = ('custom', str(self.directory))
         state.scan_started = time.monotonic()
         state.scan_fast, state.scan_previous = True, None
+        state.is_admin = True
         state.mode, state.root, state.status = 'all', Mock(), Mock()
         state.schedule_auto_baseline = Mock()
         state.start_summary = Mock()  # chart totals are built in the background; tested in test_scansummary
@@ -103,6 +104,8 @@ class ScanStateTests(unittest.TestCase):
         (self.directory / 'scan-prior.sqlite.seal').write_bytes(b'seal')
         (self.directory / 'mft-C-v2.sqlite').write_bytes(b'mft12345')
         (bdir / 'base1.sqlite').write_bytes(b'baseline1')
+        (bdir / 'auto-abc-1.diskscan').write_bytes(b'auto')  # what automatic baselines are named
+        (self.directory / 'mft-conflicts.jsonl').write_text('{}\n', encoding='utf-8')
         (self.directory / 'settings.json').write_text('{"language":"zh-tw"}', encoding='utf-8')
         (self.directory / 'quick.json').write_text('{}', encoding='utf-8')
         (self.directory / 'model-audit.sqlite').write_bytes(b'mod')
@@ -110,8 +113,8 @@ class ScanStateTests(unittest.TestCase):
 
         stats = app.scan_storage_stats(self.directory)
         self.assertGreater(stats['scan_bytes'], 0)
-        self.assertEqual(stats['baseline_bytes'], 9)
-        self.assertEqual(stats['baseline_files'], 1)
+        self.assertEqual(stats['baseline_bytes'], 13)
+        self.assertEqual(stats['baseline_files'], 2)
         self.assertEqual(stats['total_bytes'], stats['scan_bytes'] + stats['baseline_bytes'])
 
         deleted, freed = app.purge_scan_databases(self.directory)
@@ -121,6 +124,8 @@ class ScanStateTests(unittest.TestCase):
         self.assertFalse((self.directory / 'last-scan.json').exists())
         self.assertFalse((self.directory / 'mft-C-v2.sqlite').exists())
         self.assertFalse((bdir / 'base1.sqlite').exists())
+        self.assertFalse((bdir / 'auto-abc-1.diskscan').exists())
+        self.assertFalse((self.directory / 'mft-conflicts.jsonl').exists())
         self.assertTrue((self.directory / 'settings.json').is_file())
         self.assertTrue((self.directory / 'quick.json').is_file())
         self.assertTrue((self.directory / 'model-audit.sqlite').is_file())

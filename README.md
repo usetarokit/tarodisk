@@ -53,7 +53,7 @@ Quick Clean previews the actual cache roots and cleans only the files recorded b
 | Layer | Design |
 | --- | --- |
 | Desktop UI | Python and Tk render the interface. Background workers send progress events to the UI while scans run. |
-| Storage analysis | `engine.py` indexes file metadata in SQLite. `ntfs.py` provides the optional NTFS fast scan. Scan results and settings are stored locally in `%LOCALAPPDATA%\TaroKit\DiskInspector`. |
+| Storage analysis | `engine.py` indexes file metadata in SQLite. `ntfs.py` provides the optional NTFS fast scan. Scan results and settings are stored locally in `%LOCALAPPDATA%\TaroKit\DiskInspector`. Unexpected errors are written to `error.log` in the same folder (at most 1 MB); it stays on your PC, so you can attach it to a bug report. |
 | Cleanup rules | `cleaners.py` defines known targets and cleanup methods. `verdict.py` classifies findings and explains them. Project markers help identify rebuildable dependency folders. |
 | AI models | The inventory covers Hugging Face, Ollama and LM Studio. The ComfyUI audit compares model names against references in the workflow JSON and PNG files it finds. |
 | Games | `games.py` reads launcher manifests and install records to list games and their sizes. `gametitles.py` holds the bundled localized game names. |
@@ -203,7 +203,7 @@ py -3.12 -m venv .venv
 
 ## 磁碟分析（需要掃描）
 
-空間總覽（矩形圖）、大檔案（預設 0.5 GB 以上）、重複檔案、下載資料夾（會找出被移到其他磁碟的下載資料夾）、久未修改、檔案類型、檔案年代、空間變化、清理計畫、全部檔案、略過的項目。發行套件內含 BLAKE3；直接執行原始碼且未安裝 BLAKE3 時，會以 SHA-256 比對完整內容。
+空間總覽（矩形圖）、大檔案（預設 0.5 GB 以上）、重複檔案、下載資料夾（會找出被移到其他磁碟的下載資料夾）、檔案類型、檔案年代（先列出最久沒修改的檔案）、空間變化、清理計畫、全部檔案、略過的項目。發行套件內含 BLAKE3；直接執行原始碼且未安裝 BLAKE3 時，會以 SHA-256 比對完整內容。
 
 - 掃描結果會保留下來，下次開啟時直接顯示，並標出掃描時間。按「開始掃描」才會重新掃描。
 - 停止掃描時可選擇在本次使用期間查看部分結果。下次啟動仍會載入最後一次完整掃描。
@@ -213,7 +213,7 @@ py -3.12 -m venv .venv
 
 ## 資料位置
 
-結果和設定存放在 `%LOCALAPPDATA%\TaroKit\DiskInspector`。
+結果和設定存放在 `%LOCALAPPDATA%\TaroKit\DiskInspector`。「空間變化」每天保留一份比較基準，最多保留 5 天。程式發生未預期的錯誤時，詳細內容會寫入同一資料夾的 `error.log`（上限 1 MB），只留在你的電腦上，回報問題時可附上。
 
 磁碟檢查功能 100% 本機執行：掃描、重複檔案比對與清理建議都不會上傳檔案、檔名或路徑。只有以下兩項功能會連網。
 
@@ -278,7 +278,7 @@ py -3.12 scan_cli.py C:\Windows\System32
 
 `--log FILE` 會建立新的 UTF-8 JSON Lines 檔，請為每次測試指定新檔名。`--standard` 可強制一般掃描，方便在相同磁碟與權限下比較。CLI 使用獨立暫存資料庫，結束後清除，既有 UI 掃描紀錄會保留。一般 UI 掃描和省略 `--log` 的 CLI 掃描均不寫診斷紀錄。
 
-同一個父目錄與檔名若對應多筆 MFT 記錄，掃描會略過該路徑，繼續處理其他項目。被略過的路徑不會進入這份掃描的清理清單；若是目錄，也會略過其子樹。UI 僅在遇到此情況時追加寫入 `%LOCALAPPDATA%\TaroKit\DiskInspector\mft-conflicts.jsonl`。CLI 的 `--log` 也包含這些事件。`mft_name_conflict` 記錄候選識別碼，遇到可達路徑時，`mft_name_resolution` 另記核對當下的 Windows 識別碼及略過結果。識別碼包含記錄序號，後續核對無法追溯確切的變更時間。
+同一個父目錄與檔名若對應多筆 MFT 記錄，掃描會略過該路徑，繼續處理其他項目。被略過的路徑不會進入這份掃描的清理清單；若是目錄，也會略過其子樹。UI 僅在遇到此情況時追加寫入 `%LOCALAPPDATA%\TaroKit\DiskInspector\mft-conflicts.jsonl`，超過 5 MB 時改名為 `mft-conflicts.jsonl.1` 再重新開始。CLI 的 `--log` 也包含這些事件。`mft_name_conflict` 記錄候選識別碼，遇到可達路徑時，`mft_name_resolution` 另記核對當下的 Windows 識別碼及略過結果。識別碼包含記錄序號，後續核對無法追溯確切的變更時間。
 
 - `method` 記錄每個根目錄實際採用的 `mft` 或 `directory`，以及選擇原因。
 - `mft_attempt` 的 `read_seconds` 包含區塊讀取與複製，`setup_parse_build_seconds` 包含開啟磁碟、解析、建立記憶體索引與進度通知。失敗的嘗試也會留下耗時與已讀位元組數。

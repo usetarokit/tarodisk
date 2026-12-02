@@ -41,6 +41,8 @@ if (-not $cargoCmd) {
 }
 & $cargoExe build --release --locked --manifest-path 'native\tarodisk-scanner\Cargo.toml'
 if ($LASTEXITCODE -ne 0) { throw 'Native Rust scanner build failed.' }
+& $cargoExe test --release --locked --manifest-path 'native\tarodisk-scanner\Cargo.toml'
+if ($LASTEXITCODE -ne 0) { throw 'Native Rust scanner tests failed.' }
 $scannerBin = Join-Path $PSScriptRoot 'native\tarodisk-scanner\target\release\tarodisk-scanner.exe'
 if (-not (Test-Path -LiteralPath $scannerBin -PathType Leaf)) {
     throw "Expected native scanner executable at $scannerBin"

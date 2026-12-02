@@ -13,6 +13,7 @@ from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as wt
 from dataclasses import dataclass
+from datetime import datetime
 from itertools import groupby
 from pathlib import Path
 
@@ -954,6 +955,16 @@ def scan_roots(connection):
 
 
 BASELINE_KEEP = 5
+# Version 1 stored every full path (larger than the scan itself); version 2 stores an
+# 8-byte key per path. Both are read, so baselines exported by older versions still work.
+BASELINE_VERSION = 2
+BASELINE_VERSIONS = (1, 2)
+
+
+def path_key(path):
+    """A 64-bit key for a path, case-insensitive like Windows paths."""
+    digest = hashlib.blake2b(path.lower().encode('utf-8', 'surrogatepass'), digest_size=8).digest()
+    return int.from_bytes(digest, 'little', signed=True)
 
 
 def scope_hash(roots):
@@ -979,7 +990,7 @@ def list_baselines(directory, roots, exclude_date=None):
         try:
             connection = connect(path.resolve().as_uri() + '?mode=ro')
             meta = connection.execute('SELECT version, captured FROM baseline_meta LIMIT 1').fetchone()
-            if not meta or meta['version'] != 1:
+            if not meta or meta['version'] not in BASELINE_VERSIONS:
                 continue
             captured = meta['captured']
             if exclude_date is not None and captured == exclude_date:
@@ -1003,8 +1014,14 @@ def prune_baselines(directory, roots, keep=BASELINE_KEEP):
             temp.unlink(missing_ok=True)
         except OSError:
             pass
-    entries = list_baselines(directory, roots)
-    for _, old_path in entries[keep:]:
+    # Keep the newest scan of each day, for the last `keep` days that have one: five scans
+    # in one afternoon would otherwise push out last week, which is what growth is about.
+    days = set()
+    for captured, old_path in list_baselines(directory, roots):
+        day = datetime.fromtimestamp(captured / 1e9).date()
+        if day not in days and len(days) < keep:
+            days.add(day)
+            continue
         try:
             old_path.unlink(missing_ok=True)
         except OSError:
@@ -1110,18 +1127,24 @@ def auto_save_baseline(db_path, directory, scan_date, cancel=None):
 def save_baseline(connection, destination, cancel, scan_date):
     baseline = connect(destination)
     try:
+        # Keys arrive in random order; with the whole table in cache the inserts never touch
+        # the disk until commit. The file is new and unused until written, so no journal.
+        baseline.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-262144;')
         baseline.executescript('''
             CREATE TABLE baseline_meta (version INTEGER, captured INTEGER);
             CREATE TABLE baseline_roots (path TEXT PRIMARY KEY);
-            CREATE TABLE baseline_files (path TEXT PRIMARY KEY COLLATE NOCASE, size INTEGER NOT NULL);
+            CREATE TABLE baseline_files (key INTEGER PRIMARY KEY, size INTEGER NOT NULL);
         ''')
-        baseline.execute('INSERT INTO baseline_meta VALUES (1, ?)', (scan_date,))
+        baseline.execute('INSERT INTO baseline_meta VALUES (?, ?)', (BASELINE_VERSION, scan_date))
         baseline.executemany('INSERT INTO baseline_roots VALUES (?)', ((path,) for path in scan_roots(connection)))
         source = connection.execute('SELECT path, size FROM files')
-        while batch := source.fetchmany(4096):
+        while batch := source.fetchmany(8192):
             if cancel is not None and cancel.is_set():
                 raise Cancelled
-            baseline.executemany('INSERT INTO baseline_files VALUES (?,?)', batch)
+            # Two paths sharing a 64-bit key is about a one-in-ten-million chance per scan; the
+            # first one wins and the other shows as new, which only affects the growth list.
+            baseline.executemany('INSERT OR IGNORE INTO baseline_files VALUES (?,?)',
+                                 [(path_key(path), size) for path, size in batch])
         baseline.commit()
     finally:
         baseline.close()
@@ -1132,19 +1155,25 @@ def compare_baseline(connection, path, cancel):
     connection.set_progress_handler(cancel.is_set, 10_000)
     try:
         meta = connection.execute('SELECT version, captured FROM previous.baseline_meta LIMIT 1').fetchone()
-        if not meta or meta['version'] != 1:
+        if not meta or meta['version'] not in BASELINE_VERSIONS:
             raise ValueError(t('engine.err.baseline_version'))
         roots = [row['path'] for row in connection.execute('SELECT path FROM previous.baseline_roots ORDER BY path')]
         if roots != scan_roots(connection):
             raise ValueError(t('engine.err.baseline_roots'))
+        if meta['version'] == 1:
+            match, found = 'b.path = f.path', 'b.path'
+        else:
+            connection.create_function('path_key', 1, path_key, deterministic=True)
+            connection.execute('PRAGMA previous.cache_size=-131072')  # lookups go in random key order
+            match, found = 'b.key = path_key(f.path)', 'b.key'
         with connection:
             connection.execute('DELETE FROM growth')
-            connection.execute('''
+            connection.execute(f'''
                 INSERT INTO growth
                 SELECT f.id, coalesce(b.size, 0), f.size - coalesce(b.size, 0),
-                       CASE WHEN b.path IS NULL THEN 'new' WHEN f.size > b.size THEN 'grown' ELSE 'shrunk' END
-                FROM files f LEFT JOIN previous.baseline_files b ON b.path=f.path
-                WHERE b.path IS NULL OR b.size != f.size
+                       CASE WHEN {found} IS NULL THEN 'new' WHEN f.size > b.size THEN 'grown' ELSE 'shrunk' END
+                FROM files f LEFT JOIN previous.baseline_files b ON {match}
+                WHERE {found} IS NULL OR b.size != f.size
             ''')
             count, grown, smaller = connection.execute('''
                 SELECT count(*), coalesce(sum(max(delta, 0)), 0), coalesce(sum(min(delta, 0)), 0) FROM growth

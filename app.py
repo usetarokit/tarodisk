@@ -32,6 +32,7 @@ import comfyclean
 import dashboard
 import devpages
 import engine
+import errorlog
 import gamespage
 import memory
 import native_scanner
@@ -343,6 +344,7 @@ def launch_with_splash(root, index_directory, start_page='dashboard', start_scop
         try:
             app = App(root, index_directory, start_page=start_page, start_scope=start_scope)
         except Exception as error:
+            errorlog.record(type(error), error, error.__traceback__)
             splash.destroy()
             messagebox.showerror(t('app.startup_failed'), str(error), parent=root)
             root.destroy()
@@ -723,7 +725,9 @@ class App:
         self.root.protocol('WM_DELETE_WINDOW', self.close)
         self.style()
         self.build()
+        errorlog.listen(lambda path: self.events.put(('crash', str(path))))
         self.restore_scan()
+        self.sweep_leftovers()
         self.restore_models()
         if start_scope and start_scope in [path for path, _ in self.drive_list]:
             self.scope.set(start_scope)
@@ -1292,6 +1296,8 @@ class App:
             except engine.Cancelled:
                 self.events.put(('cancelled', None))
             except Exception as error:
+                if not isinstance(error, (OSError, ValueError, sqlite3.Error)):
+                    errorlog.record(type(error), error, error.__traceback__)  # a bug, not a disk problem
                 self.events.put(('error', str(error)))
 
         self.worker = threading.Thread(target=run, daemon=name != 'cleanup')
@@ -1326,7 +1332,8 @@ class App:
         fast = self.fast_scan.get()
         self.scan_fast = fast
         prev_meta = read_scan_metadata(self.index_directory) if self._keep_scan_db_enabled() else None
-        self.scan_previous = previous_scan_seconds(prev_meta, ', '.join(roots), fast)
+        # Compare with the last scan that used the same method: the MFT scan needs administrator rights.
+        self.scan_previous = previous_scan_seconds(prev_meta, ', '.join(roots), fast and self.is_admin)
         if self._keep_scan_db_enabled():
             prev_db = (
                 self.index_directory / prev_meta['database']
@@ -1359,8 +1366,11 @@ class App:
 
         def log_conflict(event, **fields):
             record = dict(event=event, timestamp_ns=time.time_ns(), scan=Path(destination).name, **fields)
+            log = self.index_directory / 'mft-conflicts.jsonl'
             try:
-                with (self.index_directory / 'mft-conflicts.jsonl').open('a', encoding='utf-8') as stream:
+                if log.is_file() and log.stat().st_size > CONFLICT_LOG_LIMIT:
+                    log.replace(log.with_name(log.name + '.1'))  # keep one older file, never grow without end
+                with log.open('a', encoding='utf-8') as stream:
                     stream.write(json.dumps(record, ensure_ascii=True) + '\n')
             except OSError:
                 pass  # An unavailable diagnostic file must not stop the inventory.
@@ -1449,6 +1459,25 @@ class App:
                         preserve = False  # the drive maps changed: redraw even if the table did not
                     self.render_view(columns, rows, chart, preserve, label)
                 continue
+            if event == 'view_failed':
+                token, stage = value
+                if token == self.view_token:
+                    # Replace what is still "Loading" with a message: a page must never wait forever.
+                    # Parts that already arrived (the table, the chart) stay as they are.
+                    if stage == 'table':
+                        self.table.delete(*self.table.get_children())
+                        self.rows.clear()
+                        self.table.insert('', 'end', values=[t('label.load_failed'),
+                                                             *([''] * (len(self.table['columns']) - 1))])
+                    if stage in ('table', 'chart') and self.mode in VIZ_MODES:
+                        self.viz_chart.show_loading(t('label.load_failed'))
+                    if self.loading_count:
+                        self.page_text.set('')
+                        self.loading_count = False
+                continue
+            if event == 'crash':
+                self.status.set(t('status.unexpected_error', path=value))
+                continue
             if event == 'summary':
                 database, rows = value
                 if database == self.database:
@@ -1469,6 +1498,9 @@ class App:
                     self.render_viz(mode, viz_payload)
                 continue
             if event == 'cards':
+                if value is None:  # the total could not be read: say nothing rather than "Calculating"
+                    self.metrics[2].set('—')
+                    continue
                 self.metrics[2].set(pretty(value))
                 if len(self.card_bars) > 2:
                     self.card_bars[2].set_ratio(
@@ -1660,7 +1692,8 @@ class App:
                 previous = read_scan_metadata(self.index_directory)
                 meta = {'database': database.name, 'count': count, 'total': total, 'skipped': skipped,
                         'date': captured, 'partial': False, 'scope': scope, 'choice': choice, 'folder': folder,
-                        'elapsed': max(0.1, round(elapsed, 1)), 'fast': self.scan_fast}
+                        'elapsed': max(0.1, round(elapsed, 1)),
+                        'fast': self.scan_fast and self.is_admin}  # the method used, not the checkbox
                 write_scan_metadata(self.index_directory, meta)
         except (OSError, sqlite3.Error):
             connection.close()
@@ -1782,6 +1815,13 @@ class App:
         if user_version < engine.SCHEMA_VERSION:
             self.schedule_db_upgrade(self.database)
 
+    def sweep_leftovers(self):
+        """Delete scans left behind by a crash or a forced close, off the window's thread."""
+        meta = read_scan_metadata(self.index_directory)
+        keep = meta['database'] if meta else None
+        directory = self.index_directory
+        threading.Thread(target=lambda: sweep_leftover_scans(directory, keep), daemon=True).start()
+
     def restore_models(self):
         try:
             meta = json.loads((self.index_directory / 'model-audit.json').read_text(encoding='utf-8'))
@@ -1827,16 +1867,20 @@ class App:
         uri = db_path.resolve().as_uri() + '?mode=ro'
 
         def work():
-            connection = engine.connect(uri)
+            connection = None
+            total = None
             try:
+                connection = engine.connect(uri)
                 tbl = 'files_raw' if engine.is_normalized(connection) else 'files'
-                self.events.put(('cards', connection.execute(
+                total = connection.execute(
                     f'SELECT coalesce(sum(size), 0) FROM {tbl} WHERE advice IN (?, ?)',
-                    verdict.db_values(verdict.GREEN)).fetchone()[0]))
+                    verdict.db_values(verdict.GREEN)).fetchone()[0]
             except sqlite3.Error:
-                pass
+                pass  # the scan was replaced or removed meanwhile
             finally:
-                connection.close()
+                if connection is not None:
+                    connection.close()
+                self.events.put(('cards', total))  # always answer, so the card never stays "Calculating"
 
         threading.Thread(target=work, daemon=True).start()
         self.metrics[3].set(pretty(self.dupe_summary[2]) if self.dupe_summary else '—')
@@ -2473,9 +2517,11 @@ class App:
                      and db_path == self.database else None)
 
         def work():
-            connection = engine.connect(uri)
-            self.view_connection = connection
+            connection = None
+            stage = 'table'  # which part of the page is being worked on, should something fail
             try:
+                connection = engine.connect(uri)
+                self.view_connection = connection
                 if type_rows is not None:
                     rows = type_rows[page * PAGE:(page + 1) * PAGE + 1]
                 else:
@@ -2507,19 +2553,28 @@ class App:
                             (row['path'],)).fetchall()]
                 self.events.put(('view', (token, columns, rows, chart, preserve_scroll, children)))
                 # The chart first: it is what the page is about. The page count is only the footer.
+                stage = 'chart'
                 if mode in VIZ_MODES and not viz_hit:
                     viz_payload = self.compute_viz(connection, mode, viz_ctx)
                     self.events.put(('viz', (token, mode, viz_payload)))
+                stage = 'count'
                 if cached is None and (rows or page):
                     total = (len(type_rows) if type_rows is not None
                              else connection.execute(count_statement(statement), values).fetchone()[0])
                     self.events.put(('count', (token, count_key, total)))
             except sqlite3.Error:
-                pass  # interrupted by a newer view, or the index was replaced by a new scan
+                # A newer click interrupts this query on purpose; anything else must not leave
+                # the page showing "Loading" forever.
+                if token == self.view_token:
+                    self.events.put(('view_failed', (token, stage)))
+            except Exception:
+                self.events.put(('view_failed', (token, stage)))
+                raise  # a bug: errorlog writes it down
             finally:
-                if self.view_connection is connection:
-                    self.view_connection = None
-                connection.close()
+                if connection is not None:
+                    if self.view_connection is connection:
+                        self.view_connection = None
+                    connection.close()
 
         self.loading_count = cached is None
         threading.Thread(target=work, daemon=True).start()
@@ -4147,19 +4202,60 @@ class App:
         self.tick_scan()
 
 
+CONFLICT_LOG_LIMIT = 5 * 1024 * 1024
+DATABASE_SUFFIXES = ('', '.seal', '-wal', '-shm', '-journal', '.summary.json')
+LEFTOVER_AGE = 3600  # seconds; never touch a scan file another window may have just created
+
+
 def remove_database(path):
-    for suffix in ('', '.seal', '-wal', '-shm', '-journal', '.summary.json'):
+    """Remove a scan database and its side files. Returns False if any part is still in use."""
+    removed = True
+    for suffix in DATABASE_SUFFIXES:
         try:
             Path(str(path) + suffix).unlink(missing_ok=True)
         except OSError:
-            return
+            removed = False  # still open; the next start will try again
+    return removed
+
+
+def sweep_leftover_scans(directory, keep=None, now=None):
+    """Remove scan and preview files no window uses, left when the app was closed by force.
+
+    keep is the database last-scan.json points to. A file that another running window has
+    open cannot be deleted on Windows, so that window's scan is safe; recent files are also
+    skipped. Returns the bytes freed.
+    """
+    now = time.time() if now is None else now
+    freed = 0
+    bases = set()
+    for path in Path(directory).glob('*.sqlite*'):
+        name = path.name
+        if not name.startswith(('scan-', 'preview-')):
+            continue
+        for suffix in sorted(DATABASE_SUFFIXES, key=len, reverse=True):
+            if suffix and name.endswith(suffix):
+                name = name[:-len(suffix)]
+                break
+        if name.endswith('.sqlite') and name != keep:
+            bases.add(Path(directory) / name)
+    for base in bases:
+        parts = [Path(str(base) + suffix) for suffix in DATABASE_SUFFIXES]
+        try:
+            stats = [part.stat() for part in parts if part.exists()]
+        except OSError:
+            continue
+        if not stats or any(now - meta.st_mtime < LEFTOVER_AGE for meta in stats):
+            continue
+        if remove_database(base):
+            freed += sum(meta.st_size for meta in stats)
+    return freed
 
 
 def _scan_db_targets(directory):
     base = Path(directory)
     scan_targets = []
     if base.is_dir():
-        for pattern in ('scan-*.sqlite*', 'mft-*.sqlite*', 'preview-*.sqlite*'):
+        for pattern in ('scan-*.sqlite*', 'mft-*.sqlite*', 'preview-*.sqlite*', 'mft-conflicts.jsonl*'):
             scan_targets.extend(p for p in base.glob(pattern) if p.is_file())
         last_scan = base / 'last-scan.json'
         if last_scan.is_file():
@@ -4167,7 +4263,9 @@ def _scan_db_targets(directory):
     baseline_targets = []
     bdir = base / 'baselines'
     if bdir.is_dir():
-        baseline_targets.extend(p for p in bdir.glob('*.sqlite*') if p.is_file())
+        # Automatic baselines are *.diskscan (and *.tmp while one is written); *.sqlite is older.
+        for pattern in ('*.diskscan', '*.tmp', '*.sqlite*'):
+            baseline_targets.extend(p for p in bdir.glob(pattern) if p.is_file())
     return scan_targets, baseline_targets
 
 
@@ -4279,6 +4377,7 @@ def main():
     root = tk.Tk()
     root.tk.call('tk', 'scaling', windows.system_dpi() / 72)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
+    errorlog.install(DATA_DIR, root, VERSION)
     launch_with_splash(root, DATA_DIR, start_page=start_page, start_scope=start_scope)
     root.mainloop()
 
