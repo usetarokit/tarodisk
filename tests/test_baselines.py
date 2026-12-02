@@ -60,6 +60,17 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(self.growth(after, baseline), {
             'C:\\A.TXT': (10, 'grown'), 'C:\\big.bin': (100, 'shrunk'), 'C:\\new.txt': (0, 'new')})
 
+    def test_a_baseline_stays_small_per_file(self):
+        """Size budget: a baseline must not copy full paths again (on these paths v1 costs ~214 bytes per file, v2 ~18)."""
+        files = [(f'C:\\Users\\someone\\projects\\app-{n // 1000}\\node_modules\\pkg-{n % 1000}\\'
+                  f'lib\\a-fairly-long-file-name-{n}.js', n) for n in range(100_000)]
+        scan = make_scan(self.directory / 'scan.sqlite', files)
+        self.addCleanup(scan.close)
+        baseline = self.directory / 'b.diskscan'
+        engine.save_baseline(scan, baseline, self.cancel, 1)
+        per_file = baseline.stat().st_size / len(files)
+        self.assertLess(per_file, 40, f'{per_file:.0f} bytes per file: is the baseline storing full paths again?')
+
     def test_baselines_from_older_versions_still_compare(self):
         old = self.directory / 'old.diskscan'
         with sqlite3.connect(old) as stored:

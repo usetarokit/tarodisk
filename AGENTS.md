@@ -28,6 +28,15 @@ Whenever you add or modify any user-facing text:
 - Store all user data (SQLite databases, `settings.json`, caches) in `%LOCALAPPDATA%\TaroKit\DiskInspector` so installer upgrades never overwrite user data.
 - Never change the `AppId` in `installer.iss` so version upgrades cleanly replace previous versions.
 
+## Stored Data Formats
+
+The scan database stores paths compactly (`files_raw`, `folders_raw`, `strings`). The `files` and `folders` views exist only so older read code keeps working, and they rebuild every full path on each read.
+
+- **When you change how data is stored, find every place that writes the same data to disk** (`git grep` for the table, the view, and the column) and change them in the same commit. This covers growth baselines, trend summaries, caches, scan summary sidecars and exports. In v0.3.3 the scan database stopped storing full paths, but growth baselines kept copying them through the `files` view, at 675 MB per baseline, until a review found it.
+- **Never build new stored data by reading full paths from the `files` or `folders` view.** Read `files_raw` and `folders_raw` with ids, or store a compact key (see `engine.path_key`).
+- **A stored format whose size grows with the number of files needs a size test** that measures bytes per file on a generated scan. Then a format that grows fails the tests before it fills a user's disk. Growth baselines have one (`tests/test_baselines.py`). Add one in the same change whenever you add or change such a format.
+- After a change to stored data, measure the real files under `%LOCALAPPDATA%\TaroKit\DiskInspector` against a real scan and report the sizes.
+
 ## Versioning
 
 - Stay on the `0.3.x` series (`0.3.0`, `0.3.1`, `0.3.2`, ...) for releases. Never bump the version to `0.4.0` unless explicitly instructed by the user.
