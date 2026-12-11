@@ -985,8 +985,8 @@ class ChartCanvas(tk.Canvas):
         label_w = min(self._px(170), max(self._px(70), int(canvas_w * 0.34)))
         note_w = 0
         if any(it.get('note') for it in shown):  # a second, quieter column saying what each item is
-            label_w = min(self._px(150), max(self._px(60), int(canvas_w * 0.17)))
-            note_w = min(self._px(270), max(self._px(70), int(canvas_w * 0.28)))
+            label_w = min(self._px(190), max(self._px(60), int(canvas_w * 0.2)))
+            note_w = min(self._px(220), max(self._px(70), int(canvas_w * 0.24)))
         est_val_w = max(
             (_estimate_width(str(it.get('value_text', '')), self._px(6.2), self._px(11.5)) for it in shown),
             default=self._px(95),

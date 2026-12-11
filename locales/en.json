@@ -863,6 +863,7 @@
   "chart.growth_right": "+{grown} / −{smaller}",
   "chart.growth_empty": "Compare against a baseline to chart space changes.",
   "chart.growth_tip": "{name}\nChange: {delta} ({prev} → {now})\n{path}",
+  "chart.growth_files": "{what} · {count:,} files",
   "chart.plan_title": "{volume} Cleanup Plan Progress",
   "chart.plan_empty_title": "Cleanup Plan Progress",
   "chart.plan_right": "{total} / {target} ({pct:.1f}%)",

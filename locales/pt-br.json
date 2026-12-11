@@ -863,6 +863,7 @@
   "chart.growth_right": "+{grown} / −{smaller}",
   "chart.growth_empty": "Compare com uma referência para ver as mudanças.",
   "chart.growth_tip": "{name}\nMudança: {delta} ({prev} → {now})\n{path}",
+  "chart.growth_files": "{what} · {count:,} arquivos",
   "chart.plan_title": "Progresso do plano de limpeza ({volume})",
   "chart.plan_empty_title": "Progresso do plano de limpeza",
   "chart.plan_right": "{total} / {target} ({pct:.1f}%)",

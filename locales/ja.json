@@ -863,6 +863,7 @@
   "chart.growth_right": "+{grown} / −{smaller}",
   "chart.growth_empty": "基準と比較すると容量変化のグラフが表示されます。",
   "chart.growth_tip": "{name}\n変化：{delta}（{prev} → {now}）\n{path}",
+  "chart.growth_files": "{what} · {count:,} 個のファイル",
   "chart.plan_title": "{volume} クリーンアップ計画の進捗",
   "chart.plan_empty_title": "クリーンアップ計画の進捗",
   "chart.plan_right": "{total} / {target}（{pct:.1f}%）",

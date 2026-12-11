@@ -48,7 +48,7 @@ BG, PANEL, LINE = '#f7f5f9', '#ffffff', '#ded8e5'
 NAV, NAV_HOVER, ACCENT = '#302639', '#493955', '#694b88'
 INK, MUTED, PALE = '#30263b', '#685e72', '#efe8f6'
 BODY, TITLE = 9, 14  # points: 9 pt is 12 px at 100% scaling
-VERSION = '0.3.3'
+VERSION = '0.3.4'
 DATA_DIR = devpages.DATA
 TAROKIT_URL = 'https://tarokit.com/'
 KOFI_URL = 'https://ko-fi.com/M4H82A8SOS'
@@ -2728,10 +2728,7 @@ class App:
                     totals[code][1] += r['count']
             return {k: (v[0], v[1]) for k, v in totals.items()}
         if mode == 'growth':
-            rows = connection.execute(
-                'SELECT f.name, f.path, g.delta, g.previous, f.size, f.what FROM files f JOIN growth g ON f.id=g.id ORDER BY abs(g.delta) DESC LIMIT 8'
-            ).fetchall()
-            return [(r['name'], r['path'], r['delta'], r['previous'], r['size'], r['what'] or '') for r in rows]
+            return engine.growth_top(connection)
         if mode == 'plan':
             _, has_plan = ctx
             if not has_plan:
@@ -2868,16 +2865,23 @@ class App:
         if mode == 'growth':
             rows = payload or []
             items = []
-            for name, path, delta, prev, size, what in rows:
+            for entry in rows:
+                name, note, key, delta = entry['name'], entry['what'], entry['name'], entry['delta']
+                path = entry['path']
+                if entry['folder'] is not None:  # one game's files added up
+                    platform, _, title = re.sub('：', ':', note, count=1).partition(':')
+                    name, path = title.strip() or note, entry['folder']
+                    key = path.rstrip(os.sep) + os.sep if path else name
+                    note = t('chart.growth_files', what=platform.strip(), count=entry['count'])
                 value_text = f'{"+" if delta >= 0 else "−"}{pretty(abs(delta))}'
                 items.append({
-                    'key': name,
+                    'key': key,
                     'label': name,
-                    'note': what,
+                    'note': note,
                     'delta': delta,
                     'value_text': value_text,
                     'tooltip': t('chart.growth_tip', name=name, delta=value_text,
-                                 prev=pretty(prev), now=pretty(size), path=path),
+                                 prev=pretty(entry['previous']), now=pretty(entry['size']), path=path),
                 })
             right_text = ''
             if self.baseline_info and self.job != 'scan':

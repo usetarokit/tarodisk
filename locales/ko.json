@@ -863,6 +863,7 @@
   "chart.growth_right": "+{grown} / −{smaller}",
   "chart.growth_empty": "기준과 비교하면 공간 변화 차트가 표시됩니다.",
   "chart.growth_tip": "{name}\n변화: {delta} ({prev} → {now})\n{path}",
+  "chart.growth_files": "{what} · 파일 {count:,}개",
   "chart.plan_title": "{volume} 정리 계획 진행률",
   "chart.plan_empty_title": "정리 계획 진행률",
   "chart.plan_right": "{total} / {target} ({pct:.1f}%)",

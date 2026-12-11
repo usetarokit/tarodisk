@@ -1188,6 +1188,34 @@ def compare_baseline(connection, path, cancel):
         connection.execute('DETACH DATABASE previous')
 
 
+def growth_top(connection, limit=8):
+    """The biggest space changes, with all of one game's files added up into a single entry.
+
+    Each entry is a dict; folder is None for a single file.
+    """
+    red = verdict.db_values(verdict.RED)
+    game = "f.kind = 'game' AND f.advice IN (?, ?)"
+    entries = [{'name': row['name'], 'path': row['path'], 'folder': None, 'what': row['what'] or '', 'count': 1,
+                'delta': row['delta'], 'previous': row['previous'], 'size': row['size']}
+               for row in connection.execute(f'''
+                   SELECT f.name, f.path, f.what, f.size, g.delta, g.previous FROM growth g JOIN files f ON f.id = g.id
+                   WHERE NOT ({game}) ORDER BY abs(g.delta) DESC LIMIT ?''', (*red, limit))]
+    for row in connection.execute(f'''
+            SELECT f.what, min(f.name) AS name, min(f.path) AS low, max(f.path) AS high, count(*) AS count,
+                   sum(g.delta) AS delta, sum(g.previous) AS previous, sum(f.size) AS size
+            FROM growth g JOIN files f ON f.id = g.id WHERE {game}
+            GROUP BY f.what HAVING sum(g.delta) != 0 ORDER BY abs(sum(g.delta)) DESC LIMIT ?''', (*red, limit)):
+        folder = None
+        if row['count'] > 1:
+            try:  # the first and last path in order share exactly what all of them share
+                folder = os.path.commonpath([row['low'], row['high']])
+            except ValueError:  # the same game on two drives
+                folder = ''
+        entries.append({'name': row['name'], 'path': row['low'], 'folder': folder, 'what': row['what'] or '',
+                        'count': row['count'], 'delta': row['delta'], 'previous': row['previous'], 'size': row['size']})
+    return sorted(entries, key=lambda entry: abs(entry['delta']), reverse=True)[:limit]
+
+
 PLAN_MINIMUM = 1024 ** 2  # files under 1 MB barely move the total and made plans take minutes
 
 

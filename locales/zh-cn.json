@@ -863,6 +863,7 @@
   "chart.growth_right": "+{grown} / −{smaller}",
   "chart.growth_empty": "与基准对比后将在此显示空间变动图表。",
   "chart.growth_tip": "{name}\n变动：{delta}（{prev} → {now}）\n{path}",
+  "chart.growth_files": "{what} · {count:,} 个文件",
   "chart.plan_title": "{volume} 清理计划进度",
   "chart.plan_empty_title": "清理计划进度",
   "chart.plan_right": "{total} / {target}（{pct:.1f}%）",
