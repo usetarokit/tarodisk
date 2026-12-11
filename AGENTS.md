@@ -40,3 +40,9 @@ The scan database stores paths compactly (`files_raw`, `folders_raw`, `strings`)
 ## Versioning
 
 - Stay on the `0.3.x` series (`0.3.0`, `0.3.1`, `0.3.2`, ...) for releases. Never bump the version to `0.4.0` unless explicitly instructed by the user.
+
+## One-Click Update
+
+- **Every release needs a signed `update-<version>.json`.** After downloading the CI-built Setup and before publishing the site, run `py -3.12 tools/sign_release.py <Setup.exe>` on the release PC and attach the JSON to the GitHub release with the other assets. Without it, **Update now** fails and only offers the download page.
+- The private key is `~/.tarokit/tarodisk-update-key.pem`. Never print, commit or upload it, and never put it in CI. Never change `PUBLIC_MODULUS` in `selfupdate.py`: installed copies would refuse every later update.
+- Do not test the update UI with `PrintWindow` screenshots while it runs; they stall Tk's timers and look like a hang.

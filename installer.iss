@@ -65,3 +65,37 @@ Name: "{autodesktop}\{#AppName}"; Filename: "{app}\{#AppExeName}"; Tasks: deskto
 
 [Run]
 Filename: "{app}\{#AppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(AppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
+; The app's one-click update (selfupdate.py) runs Setup silently with /RELAUNCH=1 and then closes itself.
+Filename: "{app}\{#AppExeName}"; Flags: nowait runasoriginaluser; Check: IsOneClickUpdate
+
+[Code]
+var
+  Installed: Boolean;
+
+function IsOneClickUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if CurStep = ssPostInstall then
+    Installed := True;
+end;
+
+// A one-click update that stopped early must still give the user their app back.
+procedure DeinitializeSetup;
+var
+  App: String;
+  Code: Integer;
+begin
+  if Installed or not IsOneClickUpdate then
+    Exit;
+  try
+    App := ExpandConstant('{app}\{#AppExeName}');
+    if FileExists(App) then
+      ExecAsOriginalUser(App, '', '', SW_SHOWNORMAL, ewNoWait, Code);
+  except
+    Log('Could not reopen the app: ' + GetExceptionMessage);
+  end;
+end;

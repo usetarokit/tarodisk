@@ -2,7 +2,7 @@
 
 Fetches the static release.json manifest with zero telemetry or installation ID:
 no file names, paths, user names, hardware details, or persistent identifiers are sent.
-Turning off automatic checks in About stops all update requests.
+Turning off automatic checks in Settings stops all update requests. Installing an update is selfupdate.py.
 """
 
 import json
@@ -19,6 +19,7 @@ TIMEOUT = 8
 KEY_ENABLED = 'update_check'
 KEY_LAST = 'update_last_check'
 KEY_SKIPPED = 'update_skipped'
+KEY_INSTALLING = 'update_installing'
 
 _ALLOWED_HOSTS = frozenset(('tarokit.com', 'www.tarokit.com'))
 
@@ -38,6 +39,18 @@ def skip(version: str) -> None:
 def skipped() -> str:
     value = i18n.read_settings().get(KEY_SKIPPED, '')
     return value if isinstance(value, str) else ''
+
+
+def set_installing(version: str) -> None:
+    i18n.update_settings(**{KEY_INSTALLING: version})
+
+
+def take_installing() -> str:
+    """The version a one-click update was installing when the app last closed; reported once."""
+    value = i18n.read_settings().get(KEY_INSTALLING, '')
+    if value:
+        i18n.update_settings(**{KEY_INSTALLING: ''})
+    return value if parse_version(value) else ''
 
 
 def parse_version(text) -> tuple[int, ...]:

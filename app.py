@@ -39,6 +39,7 @@ import gamespage
 import memory
 import native_scanner
 import scansummary
+import selfupdate
 import updates
 import verdict
 import windows
@@ -50,6 +51,9 @@ INK, MUTED, PALE = '#30263b', '#685e72', '#efe8f6'
 BODY, TITLE = 9, 14  # points: 9 pt is 12 px at 100% scaling
 VERSION = '0.3.4'
 DATA_DIR = devpages.DATA
+UPDATES_DIR = DATA_DIR / 'updates'
+UPDATE_ERRORS = {'network': 'update.err_network', 'untrusted': 'update.err_untrusted',
+                 'disk': 'update.err_disk', 'start': 'update.err_start'}
 TAROKIT_URL = 'https://tarokit.com/'
 KOFI_URL = 'https://ko-fi.com/M4H82A8SOS'
 BRAND_ASSETS = i18n.resource_path('assets')
@@ -726,6 +730,9 @@ class App:
         self.chart_hover_tag = None
         self.chart_tooltip_win = None
         self.update_info = None
+        self.update_note = None  # how the last one-click update went
+        self.update_download = None  # the one being downloaded or waiting to install
+        self.update_progress = None
         self.update_checking = False
         self.chart_expanded = False
         self.chart_parent_total = 0
@@ -755,6 +762,7 @@ class App:
         self.show(target_page)
         self.root.after(80, self.poll)
         self.root.after(4000, self.auto_update_check)
+        self.finish_update()
 
     def style(self):
         font = ui_font()
@@ -1235,14 +1243,110 @@ class App:
         if manual or result['latest'] != updates.skipped():
             self.update_info = result
             self.render_update_banner()
-        if manual and messagebox.askyesno(
-                t('update.title'), t('update.available_prompt', latest=result['latest'], current=VERSION), parent=self.root):
-            self.open_url(result['url'])
+        if manual:
+            one_click = selfupdate.install_scope() is not None
+            prompt = t('update.install_prompt' if one_click else 'update.available_prompt',
+                       latest=result['latest'], current=VERSION)
+            if messagebox.askyesno(t('update.title'), prompt, parent=self.root):
+                if one_click:
+                    self.start_update()
+                else:
+                    self.open_url(result['url'])
+
+    def start_update(self):
+        """Download the new version in the background, then install it and reopen the app."""
+        info = self.update_info
+        if not info or self.update_download is not None:
+            return
+        state = self.update_download = {'cancel': threading.Event(), 'percent': 0, 'file': None, 'manifest': None}
+        self.render_update_banner()
+
+        def progress(done, total):
+            percent = done * 100 // total
+            if percent != state['percent']:
+                state['percent'] = percent
+                self.events.put(('update_download', (state, 'progress', None)))
+
+        def work():
+            try:
+                outcome = ('ready', selfupdate.download(info['latest'], VERSION, UPDATES_DIR, progress,
+                                                        state['cancel'].is_set))
+            except selfupdate.Cancelled:
+                outcome = ('cancelled', None)
+            except selfupdate.UpdateError as error:
+                outcome = ('failed', error.code)
+            except Exception:
+                outcome = ('failed', 'network')
+            self.events.put(('update_download', (state, *outcome)))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_update_download(self, state, event, value):
+        if state is not self.update_download or self.closing:
+            return
+        if event == 'progress':
+            label = self.update_progress
+            if label is not None and label.winfo_exists():
+                label.configure(text=self.update_progress_text())
+            return
+        if event == 'ready':
+            state['file'], state['manifest'] = value
+            self.render_update_banner()
+            if not self.busy_anywhere():
+                self.root.after(50, self.install_update)  # it closes the window, so not from inside the event loop
+            return
+        self.update_download = None
+        self.render_update_banner()
+        if event == 'failed':
+            self.update_failed(value)
+
+    def update_progress_text(self):
+        return t('update.downloading', latest=self.update_info['latest'], percent=self.update_download['percent'])
+
+    def busy_anywhere(self):
+        return bool(self.job or any(page.busy for page in self.pages.values()))
+
+    def install_update(self):
+        state, scope = self.update_download, selfupdate.install_scope()
+        if not state or not state['file']:
+            return
+        if self.busy_anywhere():
+            messagebox.showinfo(t('update.title'), t('update.busy'), parent=self.root)
+            return
+        try:
+            selfupdate.start_setup(state['file'], state['manifest'], scope, DATA_DIR / 'update-setup.log')
+        except selfupdate.UpdateError as error:
+            self.update_download = None
+            self.render_update_banner()
+            self.update_failed(error.code)
+            return
+        updates.set_installing(state['manifest']['version'])
+        self.destroy()
+
+    def update_failed(self, code):
+        message = t(UPDATE_ERRORS[code])
+        if code == 'untrusted':  # something may be wrong with the download itself, so do not point back at it
+            messagebox.showerror(t('update.title'), message, parent=self.root)
+        elif self.update_info and messagebox.askyesno(
+                t('update.title'), message + '\n\n' + t('update.open_page'), icon='warning', parent=self.root):
+            self.open_url(self.update_info['url'])
+
+    def finish_update(self):
+        """After a one-click update reopens the app: say how it went and remove the installer."""
+        version = updates.take_installing()
+        if version:
+            done = not updates.is_newer(version, VERSION)
+            self.update_note = (t('update.done', version=VERSION) if done
+                                else t('update.not_installed', version=version, current=VERSION))
+            self.render_update_banner()
+        if UPDATES_DIR.exists():
+            # Setup may still be closing, so give it a moment.
+            self.root.after(15000, lambda: self.update_download or selfupdate.clean_up(UPDATES_DIR))
 
     def dismiss_update(self, skip_version=False):
         if skip_version and self.update_info:
             updates.skip(self.update_info['latest'])
-        self.update_info = None
+        self.update_info = self.update_note = None
         self.render_update_banner()
 
     def render_update_banner(self):
@@ -1251,24 +1355,42 @@ class App:
             return
         for child in slot.winfo_children():
             child.destroy()
-        info = self.update_info
-        if not info:
+        info, download = self.update_info, self.update_download
+        self.update_progress = None
+        if not info and not self.update_note:
             slot.configure(height=1)
             return
         font = ui_font()
         unit = lambda size: px(self.root, size)
         bar = tk.Frame(slot, bg=PALE, highlightbackground='#cdb9e3', highlightthickness=1, padx=unit(12), pady=unit(6))
         bar.pack(fill='x', pady=(0, unit(8)))
-        close = tk.Button(bar, text='×', bg=PALE, fg=MUTED, bd=0, relief='flat', cursor='hand2', font=(font, 11),
-                          activebackground=PALE, command=self.dismiss_update)
-        close.pack(side='right')
-        button(bar, t('update.skip'), lambda: self.dismiss_update(skip_version=True)).pack(side='right', padx=(unit(6), unit(4)))
-        button(bar, t('update.download'), lambda: self.open_url(info['url']), True).pack(side='right')
+        if download is None:
+            close = tk.Button(bar, text='×', bg=PALE, fg=MUTED, bd=0, relief='flat', cursor='hand2', font=(font, 11),
+                              activebackground=PALE, command=self.dismiss_update)
+            close.pack(side='right')
+        if not info:
+            title = self.update_note
+        elif download is None:
+            title = t('update.banner', latest=info['latest'], current=VERSION)
+            button(bar, t('update.skip'), lambda: self.dismiss_update(skip_version=True)).pack(
+                side='right', padx=(unit(6), unit(4)))
+            if selfupdate.install_scope() is not None:
+                button(bar, t('update.install'), self.start_update, True).pack(side='right')
+            else:
+                button(bar, t('update.download'), lambda: self.open_url(info['url']), True).pack(side='right')
+        elif download['file']:
+            title = t('update.ready', latest=info['latest'])
+            button(bar, t('update.install_ready'), self.install_update, True).pack(side='right')
+        else:
+            title = self.update_progress_text()
+            button(bar, t('update.cancel'), download['cancel'].set).pack(side='right')
         text = tk.Frame(bar, bg=PALE)
         text.pack(side='left', fill='x', expand=True)
-        tk.Label(text, text=t('update.banner', latest=info['latest'], current=VERSION), bg=PALE, fg=INK,
-                 font=(font, BODY, 'bold'), anchor='w').pack(fill='x')
-        if info.get('notes'):
+        heading = tk.Label(text, text=title, bg=PALE, fg=INK, font=(font, BODY, 'bold'), anchor='w')
+        heading.pack(fill='x')
+        if info and download is not None and not download['file']:
+            self.update_progress = heading
+        if info and info.get('notes'):
             notes = tk.Label(text, text=info['notes'], bg=PALE, fg=MUTED, font=(font, 8), anchor='w', justify='left')
             notes.pack(fill='x')
             text.bind('<Configure>', lambda event: notes.configure(wraplength=max(1, event.width)))
@@ -1530,6 +1652,9 @@ class App:
                 continue
             if event == 'update_result':
                 self.on_update_result(*value)
+                continue
+            if event == 'update_download':
+                self.on_update_download(*value)
                 continue
             if event == 'auto_baseline_saved':
                 self.page_finished()
