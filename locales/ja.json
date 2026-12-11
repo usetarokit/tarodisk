@@ -1038,6 +1038,7 @@
   "dash.tip.stale_projects": "長期間未使用のプロジェクト生成物：{count} 件、合計 {size}",
   "dash.tip.ai_duplicates": "重複した AI モデルが {size} を使用しています",
   "dash.tip.games_full_drive": "{drive} の空きが残りわずかで、ゲームが {size} を使用しています",
+  "dash.tip.ai_full_drive": "{drive} の空きが残りわずかで、AI モデルが {size} を使用しています",
   "dash.tip.need_scan": "ドライブをスキャンして大きなフォルダーやファイルを探す",
   "dash.tip.need_compare": "ファイル内容を比較して重複を探す",
   "dash.trend_title": "容量の推移",

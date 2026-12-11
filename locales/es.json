@@ -1038,6 +1038,7 @@
   "dash.tip.stale_projects": "Artefactos de proyectos sin usar hace tiempo: {count}, {size} en total",
   "dash.tip.ai_duplicates": "Los modelos de IA duplicados ocupan {size}",
   "dash.tip.games_full_drive": "{drive} está casi lleno y los juegos ocupan {size}",
+  "dash.tip.ai_full_drive": "{drive} está casi lleno y los modelos de IA ocupan {size}",
   "dash.tip.need_scan": "Analiza una unidad para encontrar carpetas y archivos grandes",
   "dash.tip.need_compare": "Compara contenidos para encontrar duplicados",
   "dash.trend_title": "Evolución del espacio",

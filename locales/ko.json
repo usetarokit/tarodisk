@@ -1038,6 +1038,7 @@
   "dash.tip.stale_projects": "오래 사용하지 않은 프로젝트 산출물: {count}개, 총 {size}",
   "dash.tip.ai_duplicates": "중복 AI 모델이 {size}를 차지합니다",
   "dash.tip.games_full_drive": "{drive} 공간이 거의 찼고 게임이 {size}를 차지합니다",
+  "dash.tip.ai_full_drive": "{drive} 공간이 거의 찼고 AI 모델이 {size}를 차지합니다",
   "dash.tip.need_scan": "드라이브를 스캔해 큰 폴더와 파일 찾기",
   "dash.tip.need_compare": "파일 내용을 비교해 중복 찾기",
   "dash.trend_title": "용량 추이",

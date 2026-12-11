@@ -31,7 +31,7 @@ HOVER, TRACK, SOFT, GRID = '#faf7fc', '#eee9f2', '#efe7f7', '#f2eef5'
 PILLS = {'full': ('#fdeceb', '#8b1d1d'), 'warn': ('#fff5e3', '#7c4a03'), 'ok': ('#e8f7ee', '#14532d')}
 CHIPS = {'wait': ('○', '#f1edf4', MUTED), 'run': ('◐', ACCENT, '#ffffff'),
          'done': ('✓', '#e8f7ee', '#14532d'), 'skip': ('–', '#f1edf4', GRAY)}
-TIP_COLORS = {'full_drive': RED, 'games_full_drive': AMBER, 'need_scan': GRAY, 'need_compare': GRAY}
+TIP_COLORS = {'full_drive': RED, 'games_full_drive': AMBER, 'ai_full_drive': AMBER, 'need_scan': GRAY, 'need_compare': GRAY}
 
 
 def usage_color(ratio):
@@ -69,6 +69,8 @@ def suggestion_text(code, values):
         return t('dash.tip.ai_duplicates', **shown)
     if code == 'games_full_drive':
         return t('dash.tip.games_full_drive', **shown)
+    if code == 'ai_full_drive':
+        return t('dash.tip.ai_full_drive', **shown)
     if code == 'need_scan':
         return t('dash.tip.need_scan')
     return t('dash.tip.need_compare')

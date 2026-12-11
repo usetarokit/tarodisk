@@ -1038,6 +1038,7 @@
   "dash.tip.stale_projects": "{count} 個久未使用的專案產物，共 {size}",
   "dash.tip.ai_duplicates": "重複的 AI 模型佔 {size}",
   "dash.tip.games_full_drive": "{drive} 快滿了，遊戲佔 {size}",
+  "dash.tip.ai_full_drive": "{drive} 快滿了，AI 模型佔 {size}",
   "dash.tip.need_scan": "掃描磁碟，找出大型資料夾與檔案",
   "dash.tip.need_compare": "比對重複檔案內容",
   "dash.trend_title": "空間趨勢",

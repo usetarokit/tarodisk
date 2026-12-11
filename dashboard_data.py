@@ -5,6 +5,7 @@ None when there is no usable saved result, so the page never shows "unknown" as 
 """
 
 import json
+import os
 from pathlib import Path
 
 import aimodels
@@ -33,19 +34,33 @@ def _size(value):
     return value if isinstance(value, (int, float)) and value > 0 else 0
 
 
+def _drive(paths):
+    r"""The one drive root ('C:\\') all paths are on, or None when unknown or spread over several."""
+    if not isinstance(paths, (list, tuple)) or not all(isinstance(path, str) for path in paths):
+        return None
+    drives = {os.path.splitdrive(path)[0].upper() for path in paths}
+    drive = drives.pop() if len(drives) == 1 else ''
+    return drive + os.sep if len(drive) == 2 and drive[1] == ':' else None
+
+
 def quick_summary(directory):
     when, data, partial = read_cache(directory, 'quick')
     measures = data.get('measures') if isinstance(data, dict) else None
     if not isinstance(measures, dict) or not measures:
         return None
     totals = {cleaners.SAFE: 0, cleaners.COST: 0}
+    safe_by_drive = {}
     for key, values in measures.items():
         target = cleaners.BY_KEY.get(key)
         if target is not None and target.safety in totals and isinstance(values, dict):
-            totals[target.safety] += _size(values.get('eligible'))
+            size = _size(values.get('eligible'))
+            totals[target.safety] += size
+            drive = _drive(values.get('roots'))
+            if target.safety == cleaners.SAFE and size and drive:
+                safe_by_drive[drive] = safe_by_drive.get(drive, 0) + size
     missing = any(target.key not in measures for target in cleaners.CATALOG)
     return {'time': when, 'partial': partial or missing,
-            'safe': totals[cleaners.SAFE], 'cost': totals[cleaners.COST]}
+            'safe': totals[cleaners.SAFE], 'safe_by_drive': safe_by_drive, 'cost': totals[cleaners.COST]}
 
 
 def projects_summary(directory, stale_days):
@@ -70,7 +85,12 @@ def ai_summary(directory):
     models = aimodels.load_inventory(data)
     if models is None:
         return None
-    return {'time': when, 'partial': partial, 'count': len(models),
+    by_drive = {}
+    for model in models:
+        drive = _drive([model.path])
+        if drive:
+            by_drive[drive] = by_drive.get(drive, 0) + _size(model.size)
+    return {'time': when, 'partial': partial, 'count': len(models), 'by_drive': by_drive,
             'total': sum(_size(model.size) for model in models),
             'duplicates': sum(_size(model.size) for model in models if model.duplicate_of)}
 
@@ -131,21 +151,23 @@ def suggestions(summary, drives, scan, duplicate_bytes):
                   key=lambda drive: drive['ratio'], reverse=True)
     quick, projects, ai, games = (summary.get(key) for key in ('quick', 'projects', 'ai', 'games'))
 
-    if quick and quick['safe'] > 0:
-        if full:
-            found.append(('full_drive', 'quick', {'drive': full[0]['root'], 'size': quick['safe']}))
-        elif quick['safe'] >= SUGGEST_MINIMUM:
-            found.append(('safe_cache', 'quick', {'size': quick['safe']}))
+    # What actually sits on a nearly full drive comes first: clearing another drive would not help it.
+    cache_shown = False
+    for drive in full:
+        root = drive['root']
+        for code, page, sizes in (('full_drive', 'quick', quick and quick['safe_by_drive']),
+                                  ('games_full_drive', 'games', games and games['by_drive']),
+                                  ('ai_full_drive', 'ai', ai and ai['by_drive'])):
+            size = (sizes or {}).get(root.upper(), 0)
+            if size >= SUGGEST_MINIMUM:
+                found.append((code, page, {'drive': root, 'size': size}))
+                cache_shown = cache_shown or code == 'full_drive'
+    if quick and quick['safe'] >= SUGGEST_MINIMUM and not cache_shown:
+        found.append(('safe_cache', 'quick', {'size': quick['safe']}))
     if projects and projects['stale'] >= SUGGEST_MINIMUM:
         found.append(('stale_projects', 'projects', {'count': projects['stale_count'], 'size': projects['stale']}))
     if ai and ai['duplicates'] >= SUGGEST_MINIMUM:
         found.append(('ai_duplicates', 'ai', {'size': ai['duplicates']}))
-    if games:
-        for drive in full:
-            size = games['by_drive'].get(drive['root'].upper(), 0)
-            if size >= SUGGEST_MINIMUM:
-                found.append(('games_full_drive', 'games', {'drive': drive['root'], 'size': size}))
-                break
     if scan is None:
         found.append(('need_scan', 'overview', {}))
     elif duplicate_bytes is None:

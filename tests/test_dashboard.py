@@ -110,13 +110,33 @@ class DashboardSuggestionTests(unittest.TestCase):
         self.assertEqual([code for code, _, _ in dashboard_data.suggestions(self.empty, [], None, None)], ['need_scan'])
 
     def test_full_drive_comes_first_and_list_is_capped(self):
-        summary = {'quick': {'safe': 10}, 'projects': {'stale': 2 * GB, 'stale_count': 1},
-                   'ai': {'duplicates': 2 * GB}, 'games': {'by_drive': {'C:\\': 50 * GB}}}
+        summary = {'quick': {'safe': 3 * GB, 'safe_by_drive': {'C:\\': 3 * GB}}, 'projects': {'stale': 2 * GB, 'stale_count': 1},
+                   'ai': {'duplicates': 2 * GB, 'by_drive': {'C:\\': 9 * GB}}, 'games': {'by_drive': {'C:\\': 50 * GB}}}
         found = dashboard_data.suggestions(summary, [drive('C:\\', 0.95)], None, None)
-        self.assertEqual([code for code, _, _ in found], ['full_drive', 'stale_projects', 'ai_duplicates'])
+        self.assertEqual([code for code, _, _ in found], ['full_drive', 'games_full_drive', 'ai_full_drive'])
+
+    def test_full_drive_is_never_offered_caches_from_another_drive(self):
+        summary = {'quick': {'safe': 26 * GB, 'safe_by_drive': {'C:\\': 26 * GB}}, 'projects': None,
+                   'ai': {'duplicates': 0, 'by_drive': {'C:\\': 7 * GB, 'D:\\': 400 * GB}},
+                   'games': {'by_drive': {'D:\\': 1200 * GB}}}
+        found = dashboard_data.suggestions(summary, [drive('C:\\', 0.87), drive('D:\\', 0.99)], {'time': 1}, 0)
+        self.assertEqual(found, [('games_full_drive', 'games', {'drive': 'D:\\', 'size': 1200 * GB}),
+                                 ('ai_full_drive', 'ai', {'drive': 'D:\\', 'size': 400 * GB}),
+                                 ('safe_cache', 'quick', {'size': 26 * GB})])
+
+    def test_cache_drives_are_known_only_when_every_location_agrees(self):
+        roots = {'user_temp': ['c:\\a', 'C:\\b'], 'npm': ['D:\\x'], 'pip': ['C:\\a', 'D:\\b'], 'bun': []}
+        measures = {key: {'eligible': GB, 'roots': paths} for key, paths in roots.items()}
+        measures['deno'] = {'eligible': GB}  # saved without locations
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'quick.json').write_text(json.dumps({'time': 1, 'data': {'measures': measures}}),
+                                                     encoding='utf-8')
+            result = dashboard_data.quick_summary(folder)
+        self.assertEqual(result['safe'], 5 * GB)
+        self.assertEqual(result['safe_by_drive'], {'C:\\': GB, 'D:\\': GB})
 
     def test_small_amounts_are_not_suggested_and_compare_follows_a_scan(self):
-        summary = dict(self.empty, quick={'safe': GB - 1})
+        summary = dict(self.empty, quick={'safe': GB - 1, 'safe_by_drive': {}})
         found = dashboard_data.suggestions(summary, [drive('C:\\', 0.5)], {'time': 1}, None)
         self.assertEqual([code for code, _, _ in found], ['need_compare'])
         self.assertEqual(dashboard_data.suggestions(summary, [], {'time': 1}, 0), [])
