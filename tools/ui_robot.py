@@ -668,6 +668,51 @@ def scenario_games_list_select_reveal_uninstall_and_guide(robot):
     fake['games'] = []
 
 
+def scenario_game_folder_asks_once_then_remembers(robot):
+    app, library = robot.app, GAMES_DIR / 'SteamLibrary'
+    inside, outside = library / 'steamapps' / 'common' / 'Demo Quest', GAMES_DIR / 'Other' / 'Tiny Game'
+    fill(inside)
+    fill(outside)
+    fake['games'] = [games.Game('steam', 'Demo Quest', games.drive_of(inside), 4_000_000, time.time(), str(inside), '480'),
+                     games.Game('standalone', 'Tiny Game', games.drive_of(outside), 1_000, time.time(), str(outside))]
+    robot.nav('games')
+    page = app.pages['games']
+    robot.click(page.find_button)
+    robot.idle()
+    saved = lambda: disk_app.i18n.read_settings().get('game_folders')
+    title = t('gamejump.title')
+    try:
+        robot.nav('overview')
+        app.open_folder(str(outside.parent))
+        assert app.active_page == 'overview' and app.folder == str(outside.parent), 'asked about an ordinary folder'
+        # Closing the question neither goes anywhere nor counts as an answer.
+        robot.root.after(300, lambda: robot.dialog(title).destroy())
+        app.open_folder(str(library))
+        assert saved() is None and app.folder == str(outside.parent), f'closing it saved {saved()}'
+        robot.answer(title, t('gamejump.go'))
+        app.open_folder(str(library))
+        assert saved() == 'games' and app.active_page == 'games', f'{saved()}, {app.active_page}'
+        shown = [page.found[iid].path for iid in page.tree.get_children()]
+        assert shown == [str(inside)], f'the Games page lists {shown}'
+        robot.nav('overview')
+        app.open_folder(str(library))  # a second question would block here until the robot gave up
+        assert app.active_page == 'games', 'the answer was not remembered'
+        robot.nav('settings') if 'settings' in app.nav else app.show('settings')
+        settings = app.pages['settings']
+        assert settings.game_folders.get() == t('gamejump.go'), settings.game_folders.get()
+        settings.game_folders.set(t('gamejump.browse'))
+        settings.save_game_folders()
+        robot.nav('overview')
+        app.open_folder(str(library))
+        assert app.active_page == 'overview' and app.folder == str(library), 'browsing was not respected'
+    finally:
+        disk_app.i18n.update_settings(game_folders='ask')
+        app.folder = None
+        fake['games'] = []
+        page.platform_filter.set(t('games.filter_all_platforms'))
+        page.resort()
+
+
 def scenario_switching_language_rebuilds_every_label(robot):
     options = dict(disk_app.language_options())
     start_code = disk_app.i18n.active_locale()

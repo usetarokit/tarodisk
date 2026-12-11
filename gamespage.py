@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 import charts
+import cleaners
 import games
 import gametitles
 import windows
@@ -479,6 +480,16 @@ class GameLibrary(Page):
             self.drive_filter.set(t('games.filter_all_drives'))
         else:
             self.drive_filter.set(drive)
+        self.resort()
+
+    def show_folder(self, path):
+        """Filter the list to the games in one launcher's library folder."""
+        inside = [game for game in self.found.values() if cleaners.within(game.path, path)]
+        platforms = {game.platform for game in inside}
+        drive = games.drive_of(path)
+        self.platform_filter.set(games.platform_label(platforms.pop()) if len(platforms) == 1
+                                 else t('games.filter_all_platforms'))
+        self.drive_filter.set(drive if drive in self._label_to_drive else t('games.filter_all_drives'))
         self.resort()
 
     def selected_game(self):

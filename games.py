@@ -11,7 +11,7 @@ from pathlib import Path
 
 import engine
 import verdict
-from cleaners import unsafe
+from cleaners import unsafe, within
 from i18n import t
 from projects import folder_size
 
@@ -102,6 +102,20 @@ def _is_launcher_root(path):
     if os.path.basename(norm) in _LAUNCHER_ROOT_NAMES:
         return True
     return os.path.isdir(os.path.join(path, 'steamapps')) or os.path.isdir(os.path.join(path, 'games'))
+
+
+def is_library(path, known):
+    """True when a folder is a launcher's game library, so the Games page explains it better than its subfolders.
+
+    known is the list of found games, or None when games were never searched for. Folders inside a library
+    are not libraries: someone who chose to browse one is not sent away at the next level.
+    """
+    parts = [part.casefold() for part in Path(path).parts[1:]]
+    if not parts or any(part in _LAUNCHER_ROOT_NAMES for part in parts[:-1]):
+        return False
+    if parts[-1] not in _LAUNCHER_ROOT_NAMES and not os.path.isdir(os.path.join(path, 'steamapps')):
+        return False
+    return known is None or any(within(game.path, path) for game in known)
 
 
 def _sub_dirs(folder):

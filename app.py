@@ -18,6 +18,7 @@ import webbrowser
 from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
+from types import SimpleNamespace
 
 import i18n
 import modelmap
@@ -33,6 +34,7 @@ import dashboard
 import devpages
 import engine
 import errorlog
+import games
 import gamespage
 import memory
 import native_scanner
@@ -487,6 +489,18 @@ class SettingsPage:
         lang_box.pack(side='left')
         lang_box.bind('<<ComboboxSelected>>', lambda _: app.change_language())
 
+        game_row = tk.Frame(general, bg=PANEL)
+        game_row.pack(fill='x', pady=(0, unit(10)))
+        tk.Label(game_row, text=t('settings.game_folders'), bg=PANEL, fg=INK, font=(font, BODY, 'bold')).pack(
+            side='left', padx=(0, unit(10)))
+        self.game_choices = {'ask': t('settings.game_folders_ask'), 'games': t('gamejump.go'),
+                             'folder': t('gamejump.browse')}
+        self.game_folders = tk.StringVar()
+        game_box = ttk.Combobox(game_row, textvariable=self.game_folders, state='readonly', width=26,
+                                values=list(self.game_choices.values()))
+        game_box.pack(side='left')
+        game_box.bind('<<ComboboxSelected>>', lambda _: self.save_game_folders())
+
         update_row = tk.Frame(general, bg=PANEL)
         update_row.pack(fill='x', pady=(unit(2), 0))
         self.auto_update = tk.BooleanVar(value=updates.enabled())
@@ -556,6 +570,10 @@ class SettingsPage:
         self.sync_baseline_state()
         self.refresh_storage()
 
+    def save_game_folders(self):
+        chosen = next(code for code, label in self.game_choices.items() if label == self.game_folders.get())
+        i18n.update_settings(game_folders=chosen)
+
     def sync_baseline_state(self):
         if self.app._keep_scan_db_enabled():
             self.baseline_check.state(['!disabled'])
@@ -614,6 +632,8 @@ class SettingsPage:
         self.storage_feedback.set('')
         self.defaults_feedback.set('')
         self.sync_baseline_state()
+        choice = i18n.read_settings().get('game_folders')  # may have been chosen in the space overview
+        self.game_folders.set(self.game_choices.get(choice, self.game_choices['ask']))
         self.refresh_storage()
 
 
@@ -3467,8 +3487,7 @@ class App:
         path = self.chart_paths.get(tag)
         if path is not None:
             self.hide_chart_tooltip()
-            self.folder = path
-            self.show('overview')
+            self.open_folder(path)
             return
 
     def chart_context_menu(self, event):
@@ -3483,6 +3502,10 @@ class App:
             return
         self.hide_chart_tooltip()
         menu = tk.Menu(self.root, tearoff=0)
+        if self.is_game_library(path):  # both ways stay reachable whatever was chosen for a plain click
+            menu.add_command(label=t('gamejump.go'), command=lambda p=path: self.open_game_library(p))
+            menu.add_command(label=t('gamejump.browse'), command=lambda p=path: self.browse_folder(p))
+            menu.add_separator()
         menu.add_command(label=t('btn.open_explorer'), command=lambda p=path: windows.reveal(p, directory=True))
         menu.add_command(label=t('btn.view_folder_files'), command=lambda p=path: self.show('all', folder=p))
         try:
@@ -3705,13 +3728,81 @@ class App:
             except OSError as error:
                 messagebox.showerror(t('dialog.cannot_open_path'), str(error), parent=self.root)
 
+    def is_game_library(self, path):
+        page = self.pages.get('games')
+        if page is not None and page.loaded:
+            known = None if page.busy else list(page.found.values())
+        else:
+            _, data = devpages.load_cache('games')
+            known = None
+            if isinstance(data, list):
+                known = [SimpleNamespace(path=row['path']) for row in data
+                         if isinstance(row, dict) and isinstance(row.get('path'), str)]
+        return games.is_library(path, known)
+
+    def open_folder(self, path):
+        """Go into a folder of the space overview, or to the Games page when it is a game library."""
+        if self.is_game_library(path):
+            choice = i18n.read_settings().get('game_folders')
+            if choice not in ('games', 'folder'):
+                choice = self.ask_game_folder(path)
+                if choice is None:
+                    return
+                i18n.update_settings(game_folders=choice)
+            if choice == 'games':
+                self.open_game_library(path)
+                return
+        self.browse_folder(path)
+
+    def browse_folder(self, path):
+        self.folder = path
+        self.show('overview')
+
+    def open_game_library(self, path):
+        self.show('games')
+        self.pages['games'].show_folder(path)
+
+    def ask_game_folder(self, path):
+        """'games', 'folder', or None when the window was closed without choosing."""
+        dialog = tk.Toplevel(self.root)
+        dialog.title(t('gamejump.title'))
+        dialog.transient(self.root)
+        dialog.resizable(False, False)
+        panel = ttk.Frame(dialog, padding=px(self.root, 18))
+        panel.pack(fill='both', expand=True)
+        wrap = px(self.root, 440)
+        ttk.Label(panel, text=t('gamejump.text', name=Path(path).name), wraplength=wrap, justify='left',
+                  font=(ui_font(), 11)).pack(anchor='w')
+        ttk.Label(panel, text=t('gamejump.remember'), wraplength=wrap, justify='left',
+                  foreground=MUTED).pack(anchor='w', pady=(px(self.root, 8), px(self.root, 16)))
+        answer = []
+
+        def choose(value):
+            answer.append(value)
+            dialog.destroy()
+
+        row = ttk.Frame(panel)
+        row.pack(fill='x')
+        go = button(row, t('gamejump.go'), lambda: choose('games'), True)
+        go.pack(side='right')
+        button(row, t('gamejump.browse'), lambda: choose('folder')).pack(side='right', padx=(0, px(self.root, 8)))
+        dialog.bind('<Escape>', lambda _: dialog.destroy())
+        dialog.bind('<Return>', lambda _: dialog.focus_get().invoke() if hasattr(dialog.focus_get(), 'invoke') else None)
+        dialog.update_idletasks()
+        x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2
+        y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_reqheight()) // 3
+        dialog.geometry(f'+{max(0, x)}+{max(0, y)}')
+        go.focus_set()
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        return answer[0] if answer and not self.closing else None
+
     def activate_row(self, event):
         row = self.rows.get(self.table.identify_row(event.y))
         if row is None:
             return
         if self.mode == 'overview':
-            self.folder = row['path']
-            self.show('overview')
+            self.open_folder(row['path'])
         elif self.mode == 'types':
             self.show('all', kind=row['kind'])
         elif self.mode == 'age':
