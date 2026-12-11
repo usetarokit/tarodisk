@@ -64,6 +64,7 @@ TITLES = {
     'witcher3': ((292030,), ('The Witcher 3: Wild Hunt', 'The Witcher 3', 'The Witcher 3 Wild Hunt')),
     'rdr2': ((1174180,), ('Red Dead Redemption 2',)),
     'gtav': ((271590, 3240220), ('Grand Theft Auto V', 'Grand Theft Auto V Legacy', 'Grand Theft Auto V Enhanced', 'GTAV')),
+    'gtavi': ((), ('Grand Theft Auto VI', 'GTAVI')),  # no Steam app ID until a PC version is announced
     'pubg': ((578080,), ('PUBG: BATTLEGROUNDS', 'PUBG')),
     'apex': ((1172470,), ('Apex Legends',)),
     'lol': ((), ('League of Legends',)),

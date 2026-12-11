@@ -983,13 +983,18 @@ class ChartCanvas(tk.Canvas):
         wide_w = self._px(9 * 1.38)
 
         label_w = min(self._px(170), max(self._px(70), int(canvas_w * 0.34)))
+        note_w = 0
+        if any(it.get('note') for it in shown):  # a second, quieter column saying what each item is
+            label_w = min(self._px(150), max(self._px(60), int(canvas_w * 0.17)))
+            note_w = min(self._px(270), max(self._px(70), int(canvas_w * 0.28)))
         est_val_w = max(
             (_estimate_width(str(it.get('value_text', '')), self._px(6.2), self._px(11.5)) for it in shown),
             default=self._px(95),
         )
         val_w = min(max(self._px(95), int(est_val_w) + self._px(6)), max(self._px(95), int(canvas_w * 0.28)))
 
-        area_x0 = pad_x + label_w + self._px(8)
+        note_x = pad_x + label_w + self._px(8)
+        area_x0 = note_x + (note_w + self._px(8) if note_w else 0)
         area_x1 = canvas_w - pad_x - val_w - self._px(8)
         area_w = max(self._px(36), area_x1 - area_x0)
         zero_x = area_x0 + area_w / 2.0
@@ -1016,6 +1021,11 @@ class ChartCanvas(tk.Canvas):
                 pad_x, cy, text=label, anchor='w', fill=INK,
                 font=(font, 9), tags=(tag,),
             )
+            if note_w and item.get('note'):
+                self.create_text(
+                    note_x, cy, text=_clip_text(str(item['note']), note_w, narrow_w, wide_w), anchor='w',
+                    fill=MUTED, font=(font, 9), tags=(tag,),
+                )
 
             by0 = cy - bar_h / 2.0
             by1 = cy + bar_h / 2.0

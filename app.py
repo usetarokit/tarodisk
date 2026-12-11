@@ -2729,9 +2729,9 @@ class App:
             return {k: (v[0], v[1]) for k, v in totals.items()}
         if mode == 'growth':
             rows = connection.execute(
-                'SELECT f.name, f.path, g.delta, g.previous, f.size FROM files f JOIN growth g ON f.id=g.id ORDER BY abs(g.delta) DESC LIMIT 8'
+                'SELECT f.name, f.path, g.delta, g.previous, f.size, f.what FROM files f JOIN growth g ON f.id=g.id ORDER BY abs(g.delta) DESC LIMIT 8'
             ).fetchall()
-            return [(r['name'], r['path'], r['delta'], r['previous'], r['size']) for r in rows]
+            return [(r['name'], r['path'], r['delta'], r['previous'], r['size'], r['what'] or '') for r in rows]
         if mode == 'plan':
             _, has_plan = ctx
             if not has_plan:
@@ -2868,11 +2868,12 @@ class App:
         if mode == 'growth':
             rows = payload or []
             items = []
-            for name, path, delta, prev, size in rows:
+            for name, path, delta, prev, size, what in rows:
                 value_text = f'{"+" if delta >= 0 else "−"}{pretty(abs(delta))}'
                 items.append({
                     'key': name,
                     'label': name,
+                    'note': what,
                     'delta': delta,
                     'value_text': value_text,
                     'tooltip': t('chart.growth_tip', name=name, delta=value_text,

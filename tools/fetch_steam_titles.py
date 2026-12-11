@@ -3,7 +3,8 @@
 Developer tool, not part of the app. Run before a release: py -3.12 tools/fetch_steam_titles.py
 
 Ranking: Steam's official most-played chart first, then SteamSpy's two-week, all-time and
-owner rankings until COUNT games are collected. Non-game software is skipped.
+owner rankings until COUNT games are collected. Non-game software is skipped. Games that have
+dropped out of the rankings since the last run are kept: people still have them installed.
 """
 
 import json
@@ -89,6 +90,13 @@ def main():
                 # Store only names that differ from English to keep the file small.
                 if name and name != english.get(appid):
                     titles[str(appid)][language] = name
+
+    try:
+        previous = json.loads(OUTPUT.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        previous = {}
+    for appid, names in previous.items():
+        titles.setdefault(appid, names)
 
     OUTPUT.write_text(json.dumps(titles, ensure_ascii=False, indent=1) + '\n', encoding='utf-8')
     print(f'{len(titles)} games written to {OUTPUT}')
