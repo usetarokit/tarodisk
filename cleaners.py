@@ -48,6 +48,7 @@ class Target:
     min_age_days: float = 0
     admin: bool = False
     processes: tuple = ()
+    alert_size: int = 0  # bytes; a monitored file above this size signals a known Windows bug
 
     @property
     def name(self):
@@ -80,6 +81,7 @@ class Measure:
     roots: list = field(default_factory=list)
     running: list = field(default_factory=list)
     tool: str | None = None
+    denied: bool = False  # Windows refused to let us read a monitored file
 
 
 L, R, U, W, P = '%LOCALAPPDATA%', '%APPDATA%', '%USERPROFILE%', '%WINDIR%', '%ProgramData%'
@@ -105,6 +107,11 @@ CATALOG = (
     Target('user_temp', 'windows', (r'%TEMP%',), SAFE, min_age_days=1),
     Target('windows_temp', 'windows', (rf'{W}\Temp',), SAFE, min_age_days=7, admin=True),
     Target('wu_download', 'windows', (rf'{W}\SoftwareDistribution\Download',), SAFE, min_age_days=10, admin=True),
+    # electron-updater keeps each app's last installer here. Only its known files are listed, so other
+    # data in a folder that happens to end in -updater is left alone.
+    Target('app_updaters', 'windows',
+           tuple(rf'{L}\*-updater\{name}' for name in ('installer.exe', 'package.7z', 'current.blockmap', 'pending')),
+           SAFE, min_age_days=7),
     Target('delivery_opt', 'windows',
            (rf'{W}\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache',),
            SAFE, command=('powershell', '-NoProfile', '-Command', 'Delete-DeliveryOptimizationCache -Force'),
@@ -122,6 +129,10 @@ CATALOG = (
     Target('recyclebin', 'windows', (), COST),
     Target('windows_old', 'windows', (r'%SystemDrive%\Windows.old',), INFO),
     Target('hiberfil', 'windows', (r'%SystemDrive%\hiberfil.sys',), INFO),
+    # Normally a few MB; a Windows 11 bug fixed in July 2026 let it grow to hundreds of GB.
+    Target('capability_log', 'windows',
+           (rf'{P}\Microsoft\Windows\CapabilityAccessManager\CapabilityAccessManager.db-wal',), INFO, admin=True,
+           alert_size=1024 ** 3),
 
     # Browsers
     Target('chrome', 'browsers', chromium(r'Google\Chrome'), SAFE, processes=('chrome.exe',)),
@@ -201,10 +212,14 @@ CATALOG = (
     Target('ollama', 'ai', (rf'{U}\.ollama\models', r'%OLLAMA_MODELS%'), INFO),
     Target('lmstudio', 'ai', (rf'{U}\.lmstudio\models', rf'{U}\.cache\lm-studio\models'), INFO),
 
+    Target('chrome_ai', 'ai', (rf'{L}\Google\Chrome*\User Data\OptGuideOnDeviceModel',), INFO),
+
     # Containers
     Target('docker', 'containers',
            (rf'{L}\Docker\wsl\disk\docker_data.vhdx', rf'{L}\Docker\wsl\data\ext4.vhdx', rf'{L}\Docker\wsl\main\ext4.vhdx'), INFO),
     Target('wsl', 'containers', (rf'{L}\Packages\*\LocalState\ext4.vhdx', rf'{L}\wsl\*\ext4.vhdx'), INFO),
+    Target('claude_vm', 'containers',
+           (rf'{R}\Claude\vm_bundles', rf'{L}\Packages\Claude_*\LocalCache\Roaming\Claude\vm_bundles'), INFO),
 )
 BY_KEY = {target.key: target for target in CATALOG}
 
@@ -333,6 +348,18 @@ def stat_from_parent(path):
     return None
 
 
+def access_denied(target):
+    """True when Windows refuses to show a monitored file, so its size is unknown rather than zero."""
+    for path in configured_paths(target):
+        try:
+            os.lstat(path)
+        except PermissionError:
+            return True
+        except OSError:
+            pass
+    return False
+
+
 def walk_files(root, cancel):
     """Yield (path, stat) for regular files below root, never following links."""
     stack = [extended(root)]
@@ -377,6 +404,7 @@ def measure(target, cancel, running=frozenset(), excluded=()):
         result.eligible = result.size
         result.roots = ['shell:RecycleBinFolder'] if result.size else []
         return result
+    result.denied = bool(target.alert_size) and access_denied(target)
     cutoff = time.time() - target.min_age_days * DAY if target.min_age_days else float('inf')
     for path, meta in resolve(target):
         result.roots.append(path)
@@ -427,6 +455,7 @@ def measure_batch(targets, cancel, running=frozenset(), excluded=(), on_target=N
         result.running = [name for name in target.processes if name.lower() in running]
         if target.command:
             result.tool = _system_tool(target.command[0])
+        result.denied = bool(target.alert_size) and access_denied(target)
         cutoff = now - target.min_age_days * DAY if target.min_age_days else float('inf')
         dir_roots = []
         for path, meta in resolve(target):

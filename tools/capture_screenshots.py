@@ -64,6 +64,7 @@ def make_quick_cache():
     """Realistic anonymized Quick Clean cache covering every target in cleaners.CATALOG."""
     populated = {
         'user_temp': (1.42 * GB, 4120, [r'C:\Users\dev\AppData\Local\Temp']),
+        'app_updaters': (2.41 * GB, 9, [r'C:\Users\dev\AppData\Local\example-updater\installer.exe']),
         'windows_temp': (380 * MB, 610, [r'C:\Windows\Temp']),
         'wu_download': (2.15 * GB, 420, [r'C:\Windows\SoftwareDistribution\Download']),
         'delivery_opt': (1.68 * GB, 88, [r'C:\Windows\ServiceProfiles\NetworkService\AppData\Local\Microsoft\Windows\DeliveryOptimization\Cache']),
@@ -92,6 +93,9 @@ def make_quick_cache():
         'ml_compile': (1.35 * GB, 920, [r'C:\Users\dev\.triton\cache']),
         'ollama': (24.4 * GB, 36, [r'C:\Users\dev\.ollama\models']),
         'lmstudio': (16.2 * GB, 12, [r'C:\Users\dev\.lmstudio\models']),
+        'chrome_ai': (3.98 * GB, 6, [r'C:\Users\dev\AppData\Local\Google\Chrome\User Data\OptGuideOnDeviceModel']),
+        'capability_log': (2 * MB, 1, [r'C:\ProgramData\Microsoft\Windows\CapabilityAccessManager\CapabilityAccessManager.db-wal']),
+        'claude_vm': (10.7 * GB, 12, [r'C:\Users\dev\AppData\Roaming\Claude\vm_bundles']),
         'docker': (31.5 * GB, 1, [r'C:\Users\dev\AppData\Local\Docker\wsl\disk\docker_data.vhdx']),
         'wsl': (18.9 * GB, 1, [r'C:\Users\dev\AppData\Local\Packages\CanonicalGroupLimited.Ubuntu\LocalState\ext4.vhdx']),
     }

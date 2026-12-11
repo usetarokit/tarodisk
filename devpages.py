@@ -381,6 +381,7 @@ class QuickClean(Page):
         ttk.Button(row, text=t('btn.open_explorer'), command=self.reveal).pack(side='right', padx=6)
         self.detail = ttk.Label(bottom, foreground=INK, wraplength=self.px(900), justify='left')
         self.detail.pack(fill='x', before=row, pady=(6, 0))
+        bottom.bind('<Configure>', lambda event: self.detail.configure(wraplength=max(200, event.width - 8)))
 
         box = ttk.Frame(self.frame)
         box.pack(fill='both', expand=True)
@@ -500,13 +501,20 @@ class QuickClean(Page):
             level += t('quick.tag_running')
         if target.admin and not self.admin:
             level += t('quick.tag_admin')
+        alert = target.alert_size and measured and measured.size >= target.alert_size
+        if alert:
+            level = t('quick.tag_alert')
         if measured is None:
             size = t('label.calculating')
+        elif measured.denied and not measured.size:
+            size = t('quick.size_denied')
         elif target.safety == cleaners.INFO or measured.eligible == measured.size:
             size = pretty(measured.size) if measured.roots else '—'
         else:
             size = f'{pretty(measured.eligible)} / {pretty(measured.size)}'
         tag = target.safety if reason is None or target.safety == cleaners.INFO and measured and measured.size else 'blocked'
+        if alert:
+            tag = cleaners.COST
         self.tree.item(self.iid(key), text=f'{mark}{target.name}', values=(size, level, target.method()), tags=(tag,))
 
     def update_summary(self):
@@ -618,6 +626,13 @@ class QuickClean(Page):
             return
         measured = self.measures.get(target.key)
         lines = [target.note]
+        if target.alert_size and measured:
+            if measured.size >= target.alert_size:
+                lines.append(t('quick.detail_alert', size=pretty(measured.size)))
+            elif measured.denied:
+                lines.append(t('quick.detail_denied'))
+            else:
+                lines.append(t('quick.detail_no_alert'))
         reason = self.reason(target)
         if reason and target.safety != cleaners.INFO:
             lines.append(t('quick.detail_blocked', reason=reason))
