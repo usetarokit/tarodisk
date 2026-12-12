@@ -40,5 +40,19 @@ class GameLibraryTests(unittest.TestCase):
             self.assertTrue(games.is_library(str(library), found(str(game))))
 
 
+    def test_a_game_is_recognised_by_its_name_in_every_language(self):
+        import gametitles
+        import i18n
+        game = games.Game('hoyoplay', 'Genshin Impact game', 'D:\\', 1, 0, 'D:\\HoYoPlay\\games\\Genshin Impact game')
+        previous = i18n.active_locale()
+        try:
+            for code in ('en', 'pt-br', 'zh-tw'):
+                i18n.init(code)
+                names = gametitles.all_names(game)
+                self.assertIn('原神', names, code)
+                self.assertIn('Genshin Impact', names, code)
+        finally:
+            i18n.init(previous)
+
 if __name__ == '__main__':
     unittest.main()

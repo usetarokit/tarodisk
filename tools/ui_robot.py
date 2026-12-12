@@ -32,6 +32,7 @@ import tkinter as tk  # noqa: E402
 from tkinter import messagebox  # noqa: E402
 
 import aimodels  # noqa: E402
+import apps  # noqa: E402
 import cleaners  # noqa: E402
 import dashboard_data  # noqa: E402
 import devpages  # noqa: E402
@@ -72,7 +73,7 @@ updates.due = lambda now=None: False  # never contact the update server
 
 AI_DIR, GAMES_DIR, SCAN_DIR = SANDBOX / 'ai-models', SANDBOX / 'Games', SANDBOX / 'scan-me'
 RECYCLE_BIN = SANDBOX / 'RecycleBin'
-fake = {'models': [], 'games': [], 'searches': {'ai': 0, 'games': 0}}
+fake = {'models': [], 'games': [], 'apps': [], 'searches': {'ai': 0, 'games': 0, 'apps': 0}}
 
 
 def fake_ai_find(drives, cancel, emit, progress, image_roots=None):
@@ -87,7 +88,18 @@ def fake_games_find(drives, cancel, emit, progress):
         emit(dataclasses.replace(game))
 
 
-aimodels.find, games.find = fake_ai_find, fake_games_find
+def fake_apps_find(drives, cancel, emit, progress, **options):
+    fake['searches']['apps'] += 1
+    for item in fake['apps']:
+        emit(dataclasses.replace(item))
+
+
+aimodels.find, games.find, apps.find = fake_ai_find, fake_games_find, fake_apps_find
+installed = set()  # registry keys the fake Installed apps list still holds
+launched = []
+apps.uninstall_command = lambda key: f'"C:\\Fake\\{key}\\unins000.exe"' if key in installed else ''
+apps.still_installed = lambda key: key in installed
+apps.launch = lambda command, hwnd=None: launched.append(command)
 
 # Nothing outside the sandbox opens or moves: record instead.
 opened = []
@@ -666,6 +678,57 @@ def scenario_games_list_select_reveal_uninstall_and_guide(robot):
     guide = robot.dialog(t('games.guide.title'))
     robot.click(robot.button(guide, t('btn.close')))
     fake['games'] = []
+
+
+def scenario_installed_apps_filter_uninstall_and_vanish(robot):
+    old, now = time.time() - 200 * 86400, time.time()
+    folder = SANDBOX / 'Programs' / 'Big Tool'
+    fill(folder)
+    fake['apps'] = [
+        apps.App('HKLM64\\big', 'Big Tool', 'Demo Corp', '2.0', 3 * apps.LARGE, 'measured', now, 'date', old,
+                 'jumplist', str(folder)),
+        apps.App('HKCU\\small', 'Small Util', 'Someone', '1.0', 2_000_000, 'estimated', old, 'key', 0, '', ''),
+    ]
+    installed.update({'HKLM64\\big', 'HKCU\\small'})
+    robot.nav('apps')
+    page = robot.app.pages['apps']
+    robot.click(page.find_button)
+    robot.idle()
+    names = lambda: sorted(page.found[iid].name for iid in page.tree.get_children())
+    assert names() == ['Big Tool', 'Small Util'], names()
+    page.filter.set(t('apps.filter.unused'))
+    page.resort()
+    assert names() == ['Big Tool'], f'unused shows {names()}'  # no record of use is not "unused"
+    page.filter.set(t('apps.filter.all'))
+    page.query.set('small')
+    assert names() == ['Small Util'], f'search shows {names()}'
+    page.query.set('')
+    big = next(iid for iid, item in page.found.items() if item.name == 'Big Tool')
+    robot.click_tree_row(page.tree, big)
+    opened.clear()
+    robot.click(page.reveal_button)
+    assert opened == [('startfile', str(folder))], f'Open in Explorer went to {opened}'
+    robot.dialogs.take()
+    launched.clear()
+    robot.click(page.uninstall_button)  # answered "No": nothing starts
+    assert [kind for kind, *_ in robot.dialogs.take()] == ['askyesno'] and launched == [], launched
+    robot.dialogs.answers['askyesno'] = True
+    try:
+        robot.click(page.uninstall_button)
+    finally:
+        robot.dialogs.answers.pop('askyesno')
+    assert launched == ['"C:\\Fake\\HKLM64\\big\\unins000.exe"'], launched
+    installed.discard('HKLM64\\big')  # the uninstaller finished
+    robot.wait(lambda: 'Big Tool' not in names(), 'the uninstalled program to leave the list', timeout=15)
+    _, saved = devpages.load_cache('apps')
+    assert [row['name'] for row in saved] == ['Small Util'], saved
+    # A program removed outside TaroDisk is explained and dropped instead of starting a missing uninstaller.
+    installed.discard('HKCU\\small')
+    robot.click_tree_row(page.tree, page.tree.get_children()[0])
+    robot.dialogs.take()
+    robot.click(page.uninstall_button)
+    assert [kind for kind, *_ in robot.dialogs.take()] == ['showinfo'] and names() == [], names()
+    fake['apps'] = []
 
 
 def scenario_game_folder_asks_once_then_remembers(robot):

@@ -37,6 +37,7 @@ import aimodels
 import cleaners
 import dashboard
 import devpages
+import apps
 import games
 import i18n
 import projects
@@ -52,7 +53,7 @@ def refuse_real_scan(*args, **kwargs):
     raise RuntimeError('screenshot run tried to read this PC; update the demo data to the current cache format')
 
 
-aimodels.find = games.find = projects.find = cleaners.measure = refuse_real_scan
+aimodels.find = games.find = apps.find = projects.find = cleaners.measure = refuse_real_scan
 
 GB = 1024 ** 3
 MB = 1024 ** 2

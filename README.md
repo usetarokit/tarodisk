@@ -48,6 +48,8 @@ Quick Clean previews the actual cache roots and cleans only the files recorded b
 
 **Games.** Open the Games page to see installed games from Steam, HoYoPlay, Epic, Xbox, Riot, GOG, EA, Ubisoft, Battle.net and standalone installs such as Genshin Impact or Wuthering Waves. It reads launcher libraries directly, so it needs no drive scan. A treemap or bar chart ranks games by size, and you can filter by platform or drive. Games are never deleted by the app. **Uninstall** hands off to Steam or Windows Settings, and the **Move to D: Guide** walks through each launcher's own move or library-folder option.
 
+**Installed Apps.** Lists every desktop program Windows shows under Installed apps, with the measured size of its folder, its install date and when it last ran. A folder shared by several entries, such as a launcher and the games it installed, is counted once, and games take their size from the Games page. Filter by large programs, programs installed in the last 30 days or programs not used for 90+ days, or search by name or publisher. Last use comes from the Start menu and taskbar launch record; run the app as administrator to also read Windows' run record (Prefetch), which is much more complete. A program with no record shows “—” and is never listed as unused. **Uninstall** runs the program's own uninstaller after you confirm, the way Windows Settings does, and the list updates when it finishes. The app deletes nothing itself. Store apps are not listed yet.
+
 ### How it works
 
 | Layer | Design |
@@ -57,6 +59,7 @@ Quick Clean previews the actual cache roots and cleans only the files recorded b
 | Cleanup rules | `cleaners.py` defines known targets and cleanup methods. `verdict.py` classifies findings and explains them. Project markers help identify rebuildable dependency folders. |
 | AI models | The inventory covers Hugging Face, Ollama and LM Studio. The ComfyUI audit compares model names against references in the workflow JSON and PNG files it finds. |
 | Games | `games.py` reads launcher manifests and install records to list games and their sizes. `gametitles.py` holds the bundled localized game names. |
+| Installed apps | `apps.py` reads the Uninstall registry keys, measures each program's folder and looks up its last run. |
 | Distribution | PyInstaller packages the app and resources. Inno Setup builds the installer. The interface supports English, Traditional Chinese (Taiwan and Hong Kong), Simplified Chinese, Japanese, Korean, Spanish and Brazilian Portuguese. |
 
 ### Build from source
@@ -198,6 +201,10 @@ py -3.12 -m venv .venv
 - **遊戲空間**：免全碟掃描，直接讀取各平台的安裝紀錄，列出 Steam、HoYoPlay、Epic、Xbox、Riot、GOG、EA、Ubisoft、Battle.net 與獨立安裝遊戲（原神、星鐵、絕區零、異環、鳴潮等）。
   - 方塊圖或長條圖依容量排行，可依平台或磁碟篩選，遊戲名稱會顯示成中文。
   - 程式不會直接刪除遊戲：「解除安裝」交給 Steam 或 Windows 設定處理；「搬移到 D 槽教學」說明各平台內建的搬移或遊戲庫資料夾設定。
+- **已安裝程式**：列出 Windows「已安裝的應用程式」裡的每個桌面程式，附上資料夾實際大小、安裝日期和最後使用時間。
+  - 多個項目共用同一個資料夾（例如啟動器和它裝的遊戲）只算一次；遊戲的大小沿用遊戲空間頁。
+  - 可篩選大程式、最近 30 天安裝、超過 90 天沒用，或依名稱、發行者搜尋。「最後使用」來自開始選單和工作列的啟動紀錄；以系統管理員執行還會讀 Windows 執行紀錄（Prefetch），完整很多。沒有紀錄的程式顯示「—」，不會被當成沒在用。
+  - 「解除安裝」在你確認後執行程式自己的解除安裝程式（和 Windows 設定的做法一樣），完成後清單自動更新，程式本身不刪任何檔案。Microsoft Store 應用程式目前還不會列出。
 
 清理結果會分別顯示已處理項目的預估大小、移至資源回收筒的項目，以及觀察到的磁碟可用空間變化。清理中關閉視窗時，可以等到完成，或在下一個安全停止點結束。最近一次清理結果會保存在程式資料夾的 `last-cleanup.json`。
 

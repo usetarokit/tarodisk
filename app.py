@@ -35,6 +35,7 @@ import devpages
 import engine
 import errorlog
 import games
+import appspage
 import gamespage
 import memory
 import native_scanner
@@ -58,7 +59,7 @@ TAROKIT_URL = 'https://tarokit.com/'
 KOFI_URL = 'https://ko-fi.com/M4H82A8SOS'
 BRAND_ASSETS = i18n.resource_path('assets')
 PAGE = 250
-PAGE_KEYS = {'dashboard', 'quick', 'projects', 'ai', 'games', 'settings', 'about'}
+PAGE_KEYS = {'dashboard', 'quick', 'projects', 'ai', 'games', 'apps', 'settings', 'about'}
 # Largest top-level folders of one drive, for the folder maps drawn under each drive on the drive list.
 DRIVE_CHILDREN_NORMALIZED = ('SELECT path, size, count FROM folders_raw WHERE parent_id = '
                              '(SELECT id FROM folders_raw WHERE path=?) AND size > 0 ORDER BY size DESC LIMIT 16')
@@ -113,6 +114,7 @@ def page_titles():
         'projects': t('nav.projects'),
         'ai': t('nav.ai'),
         'games': t('nav.games'),
+        'apps': t('nav.apps'),
         'settings': t('nav.settings'),
         'about': t('nav.about'),
     }
@@ -121,7 +123,7 @@ def page_titles():
 def navigation():
     return (
         (None, ('dashboard',)),
-        (t('nav.section.clean'), ('quick', 'projects', 'ai', 'models', 'games')),
+        (t('nav.section.clean'), ('quick', 'projects', 'ai', 'models', 'games', 'apps')),
         # "Not modified for N days" ('old') lives inside File age now: same question, one page.
         (t('nav.section.analyze'), ('overview', 'large', 'dupes', 'downloads', 'types', 'age', 'growth', 'plan', 'all', 'issues')),
     )
@@ -2109,7 +2111,7 @@ class App:
         if mode not in self.pages:
             factory = {'dashboard': dashboard.Dashboard, 'quick': devpages.QuickClean,
                        'projects': devpages.ProjectArtifacts, 'ai': aipage.AiModels,
-                       'games': gamespage.GameLibrary, 'settings': SettingsPage, 'about': AboutPage}[mode]
+                       'games': gamespage.GameLibrary, 'apps': appspage.InstalledApps, 'settings': SettingsPage, 'about': AboutPage}[mode]
             self.pages[mode] = factory(self.outer, self)
         return self.pages[mode]
 

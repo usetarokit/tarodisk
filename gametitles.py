@@ -134,6 +134,21 @@ def bundled_id(game):
     return ''
 
 
+def all_names(game):
+    """Every name the game is known by, in any language, so other lists can recognise it whatever the UI language."""
+    names = {game.name, os.path.basename(os.path.normpath(game.path)) if game.path else ''}
+    slug = identify(game)
+    if slug:
+        names.update(TITLES[slug][1])
+        names.update(i18n.translations(f'games.title.{slug}'))
+    appid = bundled_id(game)
+    if appid:
+        names.update(_BUNDLED[appid].values())
+    names.update(fetched(game, lang) for lang in set(STEAM_LANGUAGES.values()))
+    names.discard('')
+    return names
+
+
 def language():
     return STEAM_LANGUAGES.get(i18n.active_locale(), 'english')
 

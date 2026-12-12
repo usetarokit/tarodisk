@@ -171,6 +171,17 @@ def ui_font() -> str:
     return FONTS.get(_active, 'Segoe UI')
 
 
+_every_catalog: list[dict[str, str]] | None = None
+
+
+def translations(key: str) -> set[str]:
+    """The text of key in every supported language, for recognising names whatever the UI language."""
+    global _every_catalog
+    if _every_catalog is None:
+        _every_catalog = [_load_json(code) for code in sorted(SUPPORTED_CODES)]
+    return {catalog[key] for catalog in _every_catalog if catalog.get(key)}
+
+
 def t(key: str, **kwargs) -> str:
     """Translate key with fallback to DEFAULT_LOCALE and safe placeholder formatting."""
     text = _catalog.get(key)
