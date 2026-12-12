@@ -8,36 +8,40 @@
 
 Find out what fills your Windows drive and what it would take to recover the space. Quick Clean inventories known caches. A folder or drive scan reveals large files, duplicate content, old project outputs and locally stored AI models. The Games page lists how much space each installed PC game uses, with no drive scan needed.
 
-[![Quick Clean showing reclaimable space, safety ratings and cleanup methods](docs/images/quick-clean-en.png)](docs/images/quick-clean-en.png)
+**Free and open source · No account · Scans and cleans on your PC only**
 
-| Dev Project Artifacts | AI Models |
+[![Dashboard with reclaimable caches, drive space and health, top space users and the space trend (demo data)](docs/images/dashboard-en.png)](docs/images/dashboard-en.png)
+
+| Quick Clean | Dev Artifacts |
 | --- | --- |
-| [![Dev Project Artifacts showing stale node_modules, .venv and Cargo targets](docs/images/projects-en.png)](docs/images/projects-en.png) | [![AI Models showing Hugging Face, Ollama, LM Studio and ComfyUI duplicates](docs/images/ai-models-en.png)](docs/images/ai-models-en.png) |
-
-[![Games showing per-game sizes across Steam, HoYoPlay, Epic, Xbox and Riot with drive-move guides](docs/images/games-en.png)](docs/images/games-en.png)
+| [![Quick Clean showing reclaimable space, safety ratings and cleanup methods](docs/images/quick-clean-en.png)](docs/images/quick-clean-en.png) | [![Dev Artifacts showing stale node_modules, .venv and Cargo targets](docs/images/projects-en.png)](docs/images/projects-en.png) |
+| **AI Models** | **Games** |
+| [![AI Models showing Hugging Face, Ollama, LM Studio and ComfyUI duplicates](docs/images/ai-models-en.png)](docs/images/ai-models-en.png) | [![Games showing per-game sizes across Steam, Xbox, Epic, Battle.net, Riot and HoYoPlay](docs/images/games-en.png)](docs/images/games-en.png) |
+| **Installed Apps** | **Activity Log** |
+| [![Installed Apps showing size, install date and last use of each program](docs/images/apps-en.png)](docs/images/apps-en.png) | [![Activity Log listing past cleanups and uninstalls with the space they freed](docs/images/history-en.png)](docs/images/history-en.png) |
 
 ### Dashboard
 
-The app opens on a dashboard: free space on each fixed drive, caches that are safe to delete or need a decision, long-unused project artifacts, duplicate results, the space used by games, AI models and project artifacts, up to three suggested next steps, and the last cleanup and drive scan. It shows the latest saved results with their time, marks results from a stopped run as partial, and shows “—” instead of zero when something has not been calculated. Opening it never scans, measures or deletes anything: on first launch it is empty until you press Refresh All or run a page. It reads only the saved results, when you open the page or when a task finishes. **Refresh All** updates Quick Clean, project artifacts, AI models and games in turn. After two or more complete scans of the same scope, it also charts total size over time and lists the folders that grew most.
+The app opens on a dashboard: free space on each fixed drive, caches that are safe to delete or need a decision, long-unused project artifacts, duplicate results, the space used by games, AI models and project artifacts, up to three suggested next steps, and the last cleanup and drive scan. It shows the latest saved results with their time, marks results from a stopped run as partial, and shows “—” instead of zero when something has not been calculated. On a fresh profile the Vue dashboard estimates cache size in the background. It reuses saved results on subsequent launches. The dashboard refresh button updates caches, projects, AI models and games. Use Start Scan on a drive card for a disk scan. Neither action deletes files. [Drive health](docs/drive-health.md) reads Windows status and available SMART counters once per session or on request. The optional administrator setting requests Windows authorization at the next launch. Cancelling opens the app with standard permissions. After two or more complete scans of the same scope, it also charts total size over time and lists the folders that grew most.
 
-[![Dashboard with drive usage, cleanup figures, suggested next steps and the space trend (demo data)](docs/images/dashboard-en.png)](docs/images/dashboard-en.png)
+### Install v0.3.5
 
-### Install v0.3.4
-
-Download the installer or portable ZIP from [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.4), then choose a method below. Both packaged editions include the runtime and support x64-compatible Windows 10 and 11.
+Download the installer or portable ZIP from [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.5), then choose a method below. Both packaged editions include the runtime and support x64-compatible Windows 10 and 11.
 
 | Edition | Getting started |
 | --- | --- |
-| Installer | Double-click `TaroKit-DiskInspector-Setup-0.3.4.exe`, complete the wizard, then open **TaroDisk** from Start (v0.3.4 binaries still carry the `TaroKit Disk Inspector` filename). |
-| Portable | Extract all of `TaroKit-DiskInspector-Portable-0.3.4.zip` together. Run `TaroKitDiskInspector.exe` inside the extracted folder. |
-| Source | Install Windows Python 3.12 with Tk and the Python launcher. From the folder containing `app.py`, run `py -3.12 app.py` or double-click `Start Disk Inspector.cmd`. |
+| Installer | Double-click `TaroKit-DiskInspector-Setup-0.3.5.exe`, complete the wizard, then open **TaroDisk** from Start (v0.3.5 binaries still carry the `TaroKit Disk Inspector` filename). |
+| Portable | Extract all of `TaroKit-DiskInspector-Portable-0.3.5.zip` together. Run `TaroKitDiskInspector.exe` inside the extracted folder. |
+| Source | Install Windows Python 3.12 with Tk, Node.js 22 and WebView2. Run `py -3.12 -m pip install pywebview==6.2.1 blake3`, `npm --prefix frontend ci` and `npm --prefix frontend run build`. From the folder containing `app.py`, run `py -3.12 app.py` or double-click `Start Disk Inspector.cmd`. |
 
-> **Windows SmartScreen:** The v0.3.4 installer is unsigned. Windows may show “Windows protected your PC” the first time you open it. If you obtained the installer from a source you trust and want to continue, select **More info → Run anyway**.
+> **Updating from v0.3.4 or earlier:** download and run the new installer once; your settings and results in `%LOCALAPPDATA%\TaroKit\DiskInspector` are kept. From v0.3.5 on, the installed edition offers **Update now** in the app. The new interface uses Microsoft Edge WebView2, which Windows 11 includes and Windows 10 gets with Edge; without it TaroDisk opens its original interface.
+
+> **Windows SmartScreen:** The v0.3.5 installer is unsigned. Windows may show “Windows protected your PC” the first time you open it. If you obtained the installer from a source you trust and want to continue, select **More info → Run anyway**.
 
 **Install from PowerShell.** Open PowerShell in the folder containing the installer and run the command below. It waits for silent installation to finish. Open the app from Start afterward.
 
 ```powershell
-Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.4.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
+Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.5.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
 ```
 
 ### First scan
@@ -48,27 +52,30 @@ Quick Clean previews the actual cache roots and cleans only the files recorded b
 
 **Games.** Open the Games page to see installed games from Steam, HoYoPlay, Epic, Xbox, Riot, GOG, EA, Ubisoft, Battle.net and standalone installs such as Genshin Impact or Wuthering Waves. It reads launcher libraries directly, so it needs no drive scan. A treemap or bar chart ranks games by size, and you can filter by platform or drive. Games are never deleted by the app. **Uninstall** hands off to Steam or Windows Settings, and the **Move to D: Guide** walks through each launcher's own move or library-folder option.
 
-**Installed Apps.** Lists every desktop program Windows shows under Installed apps, with the measured size of its folder, its install date and when it last ran. A folder shared by several entries, such as a launcher and the games it installed, is counted once, and games take their size from the Games page. Filter by large programs, programs installed in the last 30 days or programs not used for 90+ days, or search by name or publisher. Last use comes from the Start menu and taskbar launch record; run the app as administrator to also read Windows' run record (Prefetch), which is much more complete. A program with no record shows “—” and is never listed as unused. **Uninstall** runs the program's own uninstaller after you confirm, the way Windows Settings does, and the list updates when it finishes. The app deletes nothing itself. Store apps are not listed yet.
+**Installed Apps.** Lists every desktop program Windows shows under Installed apps, with the measured size of its folder, its install date and when it last ran. A folder shared by several entries, such as a launcher and the games it installed, is counted once, and games take their size from the Games page. Filter by large programs, programs installed in the last 30 days or programs not used for 90+ days, or search by name or publisher. Last use comes from the Start menu and taskbar launch record; run the app as administrator to also read Windows' run record (Prefetch), which is much more complete. A program with no record shows “—” and is never listed as unused. **Uninstall** runs the program's own uninstaller after you confirm, the way Windows Settings does, and the list updates when it finishes. Then TaroDisk lists the folders the uninstaller left behind: the program folder is ticked, while settings and cache folders under AppData and ProgramData are matched by name only and left unticked, because they may hold settings, saved games or sign-ins. Nothing goes anywhere until you press the button, and ticked folders go to the Recycle Bin. Folders that belong to a program still installed, links and shared folders such as AppData itself are never offered. Store apps are not listed yet.
+
+**Activity Log.** Every cleanup and uninstall is kept on the Activity Log page, newest first: what it removed, how much free space each drive gained, how long it took and what could not be done. It stays on your PC in `history.json` and keeps the last 300 operations.
 
 ### How it works
 
 | Layer | Design |
 | --- | --- |
-| Desktop UI | Python and Tk render the interface. Background workers send progress events to the UI while scans run. |
+| Desktop UI | Vue 3 and TypeScript run in pywebview (WebView2). A separate Python process retains Tk controllers and native dialogs. Use `py -3.12 app.py --classic` for the original interface. Source checkouts without a built frontend use the original interface. Background workers send progress events to the UI while scans run. |
 | Storage analysis | `engine.py` indexes file metadata in SQLite. `ntfs.py` provides the optional NTFS fast scan. Scan results and settings are stored locally in `%LOCALAPPDATA%\TaroKit\DiskInspector`. Unexpected errors are written to `error.log` in the same folder (at most 1 MB); it stays on your PC, so you can attach it to a bug report. |
 | Cleanup rules | `cleaners.py` defines known targets and cleanup methods. `verdict.py` classifies findings and explains them. Project markers help identify rebuildable dependency folders. |
 | AI models | The inventory covers Hugging Face, Ollama and LM Studio. The ComfyUI audit compares model names against references in the workflow JSON and PNG files it finds. |
 | Games | `games.py` reads launcher manifests and install records to list games and their sizes. `gametitles.py` holds the bundled localized game names. |
-| Installed apps | `apps.py` reads the Uninstall registry keys, measures each program's folder and looks up its last run. |
+| Installed apps | `apps.py` reads the Uninstall registry keys, measures each program's folder, looks up its last run and, after an uninstall, finds the folders left behind. |
+| Activity log | `history.py` keeps a capped log of every cleanup and uninstall in `history.json`. |
 | Distribution | PyInstaller packages the app and resources. Inno Setup builds the installer. The interface supports English, Traditional Chinese (Taiwan and Hong Kong), Simplified Chinese, Japanese, Korean, Spanish and Brazilian Portuguese. |
 
 ### Build from source
 
-Use Windows x64 Python 3.12. The Windows workflow builds with Python 3.12.10, hash-locked wheels, and Inno Setup 6.6.1. From the source directory, run:
+Use Windows x64 Python 3.12 and Node.js 22. Run the resulting executable with `--web-smoke-test` to check Vue dashboard rendering using a temporary profile. The Windows workflow builds with Python 3.12.10, hash-locked dependencies, and Inno Setup 6.6.1. From the source directory, run:
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --only-binary=:all: --require-hashes -r requirements-build.txt
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-build.txt
 .\build.ps1 -PythonExe .\.venv\Scripts\python.exe
 ```
 
@@ -83,7 +90,7 @@ The packaged Python runtime includes its license at `_internal/licenses/python/L
 | Aspect | TaroDisk | WizTree | WinDirStat | DiskRaptor | TreeSize Free |
 | --- | --- | --- | --- | --- | --- |
 | Price & license | ✅ Free, open source (GPL-3.0), commercial use included | 🟡 Free (personal) / Paid (commercial) | ✅ Free, open source (GPL) | ✅ Free, open source (MIT), optional Pro | 🟡 Free edition: personal, non-commercial only |
-| Tech stack | Python + Tk (+ Rust BLAKE3) | Native app | Native C++ | Rust + Tauri 2 | Windows desktop app |
+| Tech stack | Python + pywebview + Vue 3 (+ Rust BLAKE3) | Native app | Native C++ | Rust + Tauri 2 | Windows desktop app |
 | Platforms | Windows 10/11 only | ✅ Windows / macOS / Linux | Windows only | ✅ Windows / macOS / Linux | Windows only |
 | Scan engine | ✅ NTFS MFT fast scan (admin) + SQLite | ✅ Reads the NTFS MFT directly | ✅ Directory scan; NTFS MFT option since 2.5 | ✅ Native multi-threaded | ➖ Not stated on official pages |
 | Visualization | ✅ Treemap, ranked bars, stacked charts | ✅ Treemap | ✅ Treemap | ✅ Treemap, 3D Galaxy view | ✅ Treemap |
@@ -132,47 +139,51 @@ The TaroKit name, logo, and mascot artwork in `assets/` are not licensed for reb
 
 TaroDisk（磁碟巡覽）協助 Windows 開發者與本機 AI 使用者找出佔空間的檔案，並說明清理後可能需要重新下載或重建哪些內容；「遊戲空間」頁則不用掃描就能看出每款 PC 遊戲佔多少空間。
 
-[![一鍵清理的正體中文介面，列出可釋放空間、安全程度及清理方式](docs/images/quick-clean.png)](docs/images/quick-clean.png)
+**免費開源 · 不用註冊帳號 · 掃描與清理都在本機**
 
-| 開發專案產物 | AI 模型 |
+[![儀表板顯示可清理的快取、磁碟空間與硬碟健康、主要佔用與空間趨勢（示範資料）](docs/images/dashboard-zh-tw.png)](docs/images/dashboard-zh-tw.png)
+
+| 一鍵清理 | 開發專案產物 |
 | --- | --- |
-| [![開發專案產物頁面，依技術棧找出久未使用的 node_modules、.venv 與建置輸出](docs/images/projects-zh-tw.png)](docs/images/projects-zh-tw.png) | [![AI 模型頁面，統一盤點 Hugging Face、Ollama、LM Studio 與 ComfyUI 重複模型](docs/images/ai-models-zh-tw.png)](docs/images/ai-models-zh-tw.png) |
-
-[![遊戲空間頁面，一覽 Steam、HoYoPlay、Epic、Xbox 與 Riot 等平台遊戲容量並附搬移到 D 槽教學](docs/images/games-zh-tw.png)](docs/images/games-zh-tw.png)
+| [![一鍵清理的正體中文介面，列出可釋放空間、安全程度及清理方式](docs/images/quick-clean.png)](docs/images/quick-clean.png) | [![開發專案產物頁面，依技術棧找出久未使用的 node_modules、.venv 與建置輸出](docs/images/projects-zh-tw.png)](docs/images/projects-zh-tw.png) |
+| **AI 模型** | **遊戲空間** |
+| [![AI 模型頁面，統一盤點 Hugging Face、Ollama、LM Studio 與 ComfyUI 重複模型](docs/images/ai-models-zh-tw.png)](docs/images/ai-models-zh-tw.png) | [![遊戲空間頁面，一覽 Steam、Xbox、Epic、Battle.net、Riot 與 HoYoPlay 等平台遊戲容量](docs/images/games-zh-tw.png)](docs/images/games-zh-tw.png) |
+| **已安裝程式** | **操作紀錄** |
+| [![已安裝程式頁面，列出每個程式的大小、安裝日期與最後使用時間](docs/images/apps-zh-tw.png)](docs/images/apps-zh-tw.png) | [![操作紀錄頁面，列出過去的清理與解除安裝及釋放的空間](docs/images/history-zh-tw.png)](docs/images/history-zh-tw.png) |
 
 ### 儀表板
 
-程式開啟後先進入儀表板：各固定磁碟剩餘空間、可刪除與看情況的快取、久未使用的專案產物、重複檔案結果、遊戲／AI 模型／專案產物的佔用量、最多三條建議下一步，以及上次清理與磁碟掃描紀錄。數字取自各頁最近一次的結果並標示時間；中途停止的結果會標為「部分結果」，尚未計算的項目顯示「—」而不是 0。開啟本頁不會掃描、計算或刪除任何東西：第一次使用時是空的，按「全部重新整理」或執行各頁後才有資料。只在切到本頁或工作完成時讀取已存的結果。「全部重新整理」依序更新一鍵清理、開發專案產物、AI 模型與遊戲空間。同一掃描範圍完成兩次以上的掃描後，還會顯示總容量趨勢和增加最多的資料夾。
+程式開啟後先進入儀表板：各固定磁碟剩餘空間、可刪除與看情況的快取、久未使用的專案產物、重複檔案結果、遊戲／AI 模型／專案產物的佔用量、最多三條建議下一步，以及上次清理與磁碟掃描紀錄。數字取自各頁最近一次的結果並標示時間；中途停止的結果會標為「部分結果」，尚未計算的項目顯示「—」而不是 0。全新使用 Vue 儀表板時會在背景估算快取，之後優先使用已存結果。右上角可重新整理快取、專案、AI 與遊戲。整碟分析請在磁碟卡片按「開始掃描」。這些操作都不會刪除檔案。[硬碟健康](docs/drive-health.md) 會在背景讀取 Windows 狀態及可用的 SMART 資訊，也能手動更新。設定可選擇下次啟動時要求系統管理員授權，取消後以一般權限開啟。同一掃描範圍完成兩次以上的掃描後，還會顯示總容量趨勢和增加最多的資料夾。
 
-[![儀表板顯示磁碟用量、清理指標、建議下一步與空間趨勢（示範資料）](docs/images/dashboard-zh-tw.png)](docs/images/dashboard-zh-tw.png)
+### 安裝 v0.3.5
 
-### 安裝 v0.3.4
-
-從 [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.4) 下載安裝版或可攜版，適用於相容 x64 的 Windows 10／11。安裝版與可攜版均內含 Python。
+從 [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.5) 下載安裝版或可攜版，適用於相容 x64 的 Windows 10／11。安裝版與可攜版均內含 Python。
 
 | 方式 | 操作 |
 | --- | --- |
-| 安裝版 | 雙擊 `TaroKit-DiskInspector-Setup-0.3.4.exe`，依精靈完成安裝，再從開始功能表開啟 **TaroDisk**（v0.3.4 安裝檔與執行檔仍沿用原檔名）。 |
-| 可攜版 | 將 `TaroKit-DiskInspector-Portable-0.3.4.zip` 完整解壓縮到同一資料夾，執行其中的 `TaroKitDiskInspector.exe`。 |
-| 原始碼 | 安裝包含 Tk 與 Python 啟動器的 Windows 版 Python 3.12，在含有 `app.py` 的資料夾執行 `py -3.12 app.py` 或雙擊 `Start Disk Inspector.cmd`。 |
+| 安裝版 | 雙擊 `TaroKit-DiskInspector-Setup-0.3.5.exe`，依精靈完成安裝，再從開始功能表開啟 **TaroDisk**（v0.3.5 安裝檔與執行檔仍沿用原檔名）。 |
+| 可攜版 | 將 `TaroKit-DiskInspector-Portable-0.3.5.zip` 完整解壓縮到同一資料夾，執行其中的 `TaroKitDiskInspector.exe`。 |
+| 原始碼 | 安裝含 Tk 的 Python 3.12、Node.js 22 和 WebView2。先依序執行 `py -3.12 -m pip install pywebview==6.2.1 blake3`、`npm --prefix frontend ci`、`npm --prefix frontend run build`。在含有 `app.py` 的資料夾執行 `py -3.12 app.py` 或雙擊 `Start Disk Inspector.cmd`。 |
 
-> **Windows SmartScreen 提示：** v0.3.4 安裝檔尚未使用程式碼簽章憑證簽署。首次開啟時，Windows 可能顯示「Windows 已保護您的電腦」。確認安裝檔來自可信來源後，可點選「其他資訊」→「仍要執行」繼續安裝。
+> **從 v0.3.4 或更早版本更新：** 請下載新版安裝檔執行一次，`%LOCALAPPDATA%\TaroKit\DiskInspector` 內的設定與結果都會保留。從 v0.3.5 起，安裝版可在程式內按「立即更新」。新介面使用 Microsoft Edge WebView2：Windows 11 內建，Windows 10 安裝 Edge 時也會一併安裝；沒有 WebView2 時會改開傳統介面。
+
+> **Windows SmartScreen 提示：** v0.3.5 安裝檔尚未使用程式碼簽章憑證簽署。首次開啟時，Windows 可能顯示「Windows 已保護您的電腦」。確認安裝檔來自可信來源後，可點選「其他資訊」→「仍要執行」繼續安裝。
 
 **PowerShell 靜默安裝。** 在安裝檔所在的資料夾開啟 PowerShell 並執行以下指令。安裝完成後，從開始功能表開啟程式。
 
 ```powershell
-Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.4.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
+Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.5.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
 ```
 
 ### 設計與建置
 
-介面使用 Python 與 Tk，背景掃描透過事件佇列回報進度。`engine.py` 將檔案資訊寫入 SQLite，`ntfs.py` 提供 NTFS 快速掃描。`cleaners.py` 管理已知清理項目與方法，`verdict.py` 提供判斷原因。程式會依專案標記辨識開發產物，並比對 ComfyUI 工作流內的模型引用。
+主介面使用 pywebview（WebView2）與 Vue 3、TypeScript。Tk 控制器與原生對話框在獨立程序中運作。尚未建置前端時會開啟傳統介面，也可以用 `py -3.12 app.py --classic` 開啟。背景掃描透過事件佇列回報進度。`engine.py` 將檔案資訊寫入 SQLite，`ntfs.py` 提供 NTFS 快速掃描。`cleaners.py` 管理已知清理項目與方法，`verdict.py` 提供判斷原因。程式會依專案標記辨識開發產物，並比對 ComfyUI 工作流內的模型引用。
 
-如要自行建置，請使用 Windows x64 版 Python 3.12。Windows CI 固定使用 Python 3.12.10、具 SHA-256 雜湊鎖定的相依套件及 Inno Setup 6.6.1。在專案根目錄執行：
+如要自行建置，請使用 Windows x64 版 Python 3.12 和 Node.js 22。建置後可在執行檔加上 `--web-smoke-test`，使用暫存設定驗證 Vue 儀表板能否顯示。Windows CI 固定使用 Python 3.12.10、具 SHA-256 雜湊鎖定的相依套件及 Inno Setup 6.6.1。在專案根目錄執行：
 
 ```powershell
 py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --only-binary=:all: --require-hashes -r requirements-build.txt
+.\.venv\Scripts\python.exe -m pip install --require-hashes -r requirements-build.txt
 .\build.ps1 -PythonExe .\.venv\Scripts\python.exe
 ```
 
@@ -204,7 +215,9 @@ py -3.12 -m venv .venv
 - **已安裝程式**：列出 Windows「已安裝的應用程式」裡的每個桌面程式，附上資料夾實際大小、安裝日期和最後使用時間。
   - 多個項目共用同一個資料夾（例如啟動器和它裝的遊戲）只算一次；遊戲的大小沿用遊戲空間頁。
   - 可篩選大程式、最近 30 天安裝、超過 90 天沒用，或依名稱、發行者搜尋。「最後使用」來自開始選單和工作列的啟動紀錄；以系統管理員執行還會讀 Windows 執行紀錄（Prefetch），完整很多。沒有紀錄的程式顯示「—」，不會被當成沒在用。
-  - 「解除安裝」在你確認後執行程式自己的解除安裝程式（和 Windows 設定的做法一樣），完成後清單自動更新，程式本身不刪任何檔案。Microsoft Store 應用程式目前還不會列出。
+  - 「解除安裝」在你確認後執行程式自己的解除安裝程式（和 Windows 設定的做法一樣），完成後清單自動更新。Microsoft Store 應用程式目前還不會列出。
+  - 解除安裝完成後，TaroDisk 會列出它留下的資料夾：程式資料夾預設勾選；AppData、ProgramData 裡的設定和快取資料夾只是名稱相符，可能有設定、遊戲存檔或登入資料，所以預設不勾。按下按鈕前什麼都不會動，勾選的資料夾移到資源回收筒。仍在安裝中的程式的資料夾、連結，以及 AppData 這類共用資料夾，永遠不會列出。
+- **操作紀錄**：每次清理和解除安裝都記在「操作紀錄」頁，最新的在最上面：處理了什麼、每個磁碟多出多少可用空間、花了多久、哪些沒做成。紀錄只存在你的電腦（`history.json`），保留最近 300 筆。
 
 清理結果會分別顯示已處理項目的預估大小、移至資源回收筒的項目，以及觀察到的磁碟可用空間變化。清理中關閉視窗時，可以等到完成，或在下一個安全停止點結束。最近一次清理結果會保存在程式資料夾的 `last-cleanup.json`。
 
@@ -237,7 +250,7 @@ py -3.12 -m venv .venv
 | 比較項目 | TaroDisk | WizTree | WinDirStat | DiskRaptor | TreeSize Free |
 | --- | --- | --- | --- | --- | --- |
 | 價格與授權 | ✅ 免費開源（GPL-3.0），商用也免費 | 🟡 個人免費／商用付費 | ✅ 免費開源（GPL） | ✅ 免費開源（MIT），另有選購 Pro | 🟡 免費版限個人非商用 |
-| 技術架構 | Python + Tk（重複比對用 Rust BLAKE3） | 原生程式 | 原生 C++ | Rust + Tauri 2 | Windows 桌面程式 |
+| 技術架構 | Python + pywebview + Vue 3（重複比對用 Rust BLAKE3） | 原生程式 | 原生 C++ | Rust + Tauri 2 | Windows 桌面程式 |
 | 支援平台 | 僅限 Windows 10／11 | ✅ Windows／macOS／Linux | 僅限 Windows | ✅ Windows／macOS／Linux | 僅限 Windows |
 | 掃描引擎 | ✅ NTFS MFT 快掃（管理員）+ SQLite | ✅ 直讀 NTFS MFT | ✅ 目錄掃描；2.5 起可選 NTFS MFT | ✅ 原生多執行緒 | ➖ 官方頁面未說明 |
 | 視覺化圖表 | ✅ 矩形圖、容量排行長條圖、堆疊分布圖 | ✅ 矩形圖 | ✅ 矩形圖 | ✅ 矩形圖、3D Galaxy 檢視 | ✅ 矩形圖 |

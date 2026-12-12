@@ -36,6 +36,7 @@ import engine
 import errorlog
 import games
 import appspage
+import historypage
 import gamespage
 import memory
 import native_scanner
@@ -50,7 +51,7 @@ BG, PANEL, LINE = '#f7f5f9', '#ffffff', '#ded8e5'
 NAV, NAV_HOVER, ACCENT = '#302639', '#493955', '#694b88'
 INK, MUTED, PALE = '#30263b', '#685e72', '#efe8f6'
 BODY, TITLE = 9, 14  # points: 9 pt is 12 px at 100% scaling
-VERSION = '0.3.4'
+VERSION = '0.3.5'
 DATA_DIR = devpages.DATA
 UPDATES_DIR = DATA_DIR / 'updates'
 UPDATE_ERRORS = {'network': 'update.err_network', 'untrusted': 'update.err_untrusted',
@@ -59,7 +60,7 @@ TAROKIT_URL = 'https://tarokit.com/'
 KOFI_URL = 'https://ko-fi.com/M4H82A8SOS'
 BRAND_ASSETS = i18n.resource_path('assets')
 PAGE = 250
-PAGE_KEYS = {'dashboard', 'quick', 'projects', 'ai', 'games', 'apps', 'settings', 'about'}
+PAGE_KEYS = {'dashboard', 'history', 'quick', 'projects', 'ai', 'games', 'apps', 'settings', 'about'}
 # Largest top-level folders of one drive, for the folder maps drawn under each drive on the drive list.
 DRIVE_CHILDREN_NORMALIZED = ('SELECT path, size, count FROM folders_raw WHERE parent_id = '
                              '(SELECT id FROM folders_raw WHERE path=?) AND size > 0 ORDER BY size DESC LIMIT 16')
@@ -110,6 +111,7 @@ def modes():
 def page_titles():
     return {
         'dashboard': t('nav.dashboard'),
+        'history': t('nav.history'),
         'quick': t('nav.quick'),
         'projects': t('nav.projects'),
         'ai': t('nav.ai'),
@@ -122,7 +124,7 @@ def page_titles():
 
 def navigation():
     return (
-        (None, ('dashboard',)),
+        (None, ('dashboard', 'history')),
         (t('nav.section.clean'), ('quick', 'projects', 'ai', 'models', 'games', 'apps')),
         # "Not modified for N days" ('old') lives inside File age now: same question, one page.
         (t('nav.section.analyze'), ('overview', 'large', 'dupes', 'downloads', 'types', 'age', 'growth', 'plan', 'all', 'issues')),
@@ -495,18 +497,6 @@ class SettingsPage:
         lang_box.pack(side='left')
         lang_box.bind('<<ComboboxSelected>>', lambda _: app.change_language())
 
-        game_row = tk.Frame(general, bg=PANEL)
-        game_row.pack(fill='x', pady=(0, unit(10)))
-        tk.Label(game_row, text=t('settings.game_folders'), bg=PANEL, fg=INK, font=(font, BODY, 'bold')).pack(
-            side='left', padx=(0, unit(10)))
-        self.game_choices = {'ask': t('settings.game_folders_ask'), 'games': t('gamejump.go'),
-                             'folder': t('gamejump.browse')}
-        self.game_folders = tk.StringVar()
-        game_box = ttk.Combobox(game_row, textvariable=self.game_folders, state='readonly', width=26,
-                                values=list(self.game_choices.values()))
-        game_box.pack(side='left')
-        game_box.bind('<<ComboboxSelected>>', lambda _: self.save_game_folders())
-
         update_row = tk.Frame(general, bg=PANEL)
         update_row.pack(fill='x', pady=(unit(2), 0))
         self.auto_update = tk.BooleanVar(value=updates.enabled())
@@ -576,10 +566,6 @@ class SettingsPage:
         self.sync_baseline_state()
         self.refresh_storage()
 
-    def save_game_folders(self):
-        chosen = next(code for code, label in self.game_choices.items() if label == self.game_folders.get())
-        i18n.update_settings(game_folders=chosen)
-
     def sync_baseline_state(self):
         if self.app._keep_scan_db_enabled():
             self.baseline_check.state(['!disabled'])
@@ -638,8 +624,6 @@ class SettingsPage:
         self.storage_feedback.set('')
         self.defaults_feedback.set('')
         self.sync_baseline_state()
-        choice = i18n.read_settings().get('game_folders')  # may have been chosen in the space overview
-        self.game_folders.set(self.game_choices.get(choice, self.game_choices['ask']))
         self.refresh_storage()
 
 
@@ -2111,7 +2095,8 @@ class App:
         if mode not in self.pages:
             factory = {'dashboard': dashboard.Dashboard, 'quick': devpages.QuickClean,
                        'projects': devpages.ProjectArtifacts, 'ai': aipage.AiModels,
-                       'games': gamespage.GameLibrary, 'apps': appspage.InstalledApps, 'settings': SettingsPage, 'about': AboutPage}[mode]
+                       'games': gamespage.GameLibrary, 'apps': appspage.InstalledApps,
+                       'history': historypage.ActivityLog, 'settings': SettingsPage, 'about': AboutPage}[mode]
             self.pages[mode] = factory(self.outer, self)
         return self.pages[mode]
 
@@ -3875,15 +3860,8 @@ class App:
     def open_folder(self, path):
         """Go into a folder of the space overview, or to the Games page when it is a game library."""
         if self.is_game_library(path):
-            choice = i18n.read_settings().get('game_folders')
-            if choice not in ('games', 'folder'):
-                choice = self.ask_game_folder(path)
-                if choice is None:
-                    return
-                i18n.update_settings(game_folders=choice)
-            if choice == 'games':
-                self.open_game_library(path)
-                return
+            self.open_game_library(path)
+            return
         self.browse_folder(path)
 
     def browse_folder(self, path):
@@ -3893,41 +3871,6 @@ class App:
     def open_game_library(self, path):
         self.show('games')
         self.pages['games'].show_folder(path)
-
-    def ask_game_folder(self, path):
-        """'games', 'folder', or None when the window was closed without choosing."""
-        dialog = tk.Toplevel(self.root)
-        dialog.title(t('gamejump.title'))
-        dialog.transient(self.root)
-        dialog.resizable(False, False)
-        panel = ttk.Frame(dialog, padding=px(self.root, 18))
-        panel.pack(fill='both', expand=True)
-        wrap = px(self.root, 440)
-        ttk.Label(panel, text=t('gamejump.text', name=Path(path).name), wraplength=wrap, justify='left',
-                  font=(ui_font(), 11)).pack(anchor='w')
-        ttk.Label(panel, text=t('gamejump.remember'), wraplength=wrap, justify='left',
-                  foreground=MUTED).pack(anchor='w', pady=(px(self.root, 8), px(self.root, 16)))
-        answer = []
-
-        def choose(value):
-            answer.append(value)
-            dialog.destroy()
-
-        row = ttk.Frame(panel)
-        row.pack(fill='x')
-        go = button(row, t('gamejump.go'), lambda: choose('games'), True)
-        go.pack(side='right')
-        button(row, t('gamejump.browse'), lambda: choose('folder')).pack(side='right', padx=(0, px(self.root, 8)))
-        dialog.bind('<Escape>', lambda _: dialog.destroy())
-        dialog.bind('<Return>', lambda _: dialog.focus_get().invoke() if hasattr(dialog.focus_get(), 'invoke') else None)
-        dialog.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width() - dialog.winfo_reqwidth()) // 2
-        y = self.root.winfo_rooty() + (self.root.winfo_height() - dialog.winfo_reqheight()) // 3
-        dialog.geometry(f'+{max(0, x)}+{max(0, y)}')
-        go.focus_set()
-        dialog.grab_set()
-        self.root.wait_window(dialog)
-        return answer[0] if answer and not self.closing else None
 
     def activate_row(self, event):
         row = self.rows.get(self.table.identify_row(event.y))
@@ -4578,9 +4521,29 @@ def _parse_startup_args(argv):
     return start_page, start_scope
 
 
+def request_startup_admin(argv):
+    if '--admin-requested' in argv or i18n.read_settings().get('always_admin') is not True:
+        return False
+    if cleaners.is_admin():
+        return False
+    try:
+        return cleaners.relaunch_as_admin(Path(__file__).resolve(), [*argv, '--admin-requested'])
+    except OSError:
+        return False
+
+
 def main():
     if sys.platform != 'win32':
         raise SystemExit(t('app.win_only'))
+    if sys.argv[1:] == ['--web-smoke-test']:
+        import web_desktop
+        windows.enable_dpi_awareness()
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as isolated:
+            os.environ['LOCALAPPDATA'] = isolated
+            # The spawned controller imports i18n afresh under the temporary profile.
+            # Use a non-user WebView2 profile in this parent process as well.
+            web_desktop.run('dashboard', None, test_profile=Path(isolated), version=VERSION)
+        return
     if sys.argv[1:] == ['--smoke-test']:
         assert engine.fingerprint_algorithm() == 'blake3'
         exe = native_scanner.find_binary()
@@ -4595,8 +4558,18 @@ def main():
         root.withdraw()
         root.destroy()
         return
+    if request_startup_admin(sys.argv[1:]):
+        return
     start_page, start_scope = _parse_startup_args(sys.argv[1:])
     windows.enable_dpi_awareness()
+    if '--classic' not in sys.argv and i18n.resource_path('frontend', 'dist', 'index.html').is_file():
+        import web_desktop
+        try:
+            web_desktop.run(start_page, start_scope, version=VERSION)
+            return
+        except (ImportError, OSError, RuntimeError):
+            errorlog.install(DATA_DIR, version=VERSION)
+            errorlog.record(*sys.exc_info())
     root = tk.Tk()
     root.tk.call('tk', 'scaling', windows.system_dpi() / 72)
     DATA_DIR.mkdir(parents=True, exist_ok=True)
@@ -4606,4 +4579,6 @@ def main():
 
 
 if __name__ == '__main__':
+    import multiprocessing
+    multiprocessing.freeze_support()
     main()

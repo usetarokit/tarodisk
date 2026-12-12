@@ -14,6 +14,25 @@ $versionMatch = Select-String -LiteralPath 'app.py' -Pattern "^VERSION\s*=\s*'(0
 if (-not $versionMatch) { throw 'Expected a 0.3.x version in app.py.' }
 $version = $versionMatch.Matches[0].Groups[1].Value
 
+$frontend = Join-Path $PSScriptRoot 'frontend'
+if (-not (Test-Path -LiteralPath (Join-Path $frontend 'package-lock.json') -PathType Leaf)) {
+    throw 'Frontend package-lock.json is missing. Build the frontend with its committed lockfile.'
+}
+$npm = Get-Command npm -ErrorAction SilentlyContinue
+if (-not $npm) { throw 'Node.js/npm is required to build the frontend.' }
+Push-Location $frontend
+try {
+    & $npm.Source ci
+    if ($LASTEXITCODE -ne 0) { throw 'Frontend npm ci failed.' }
+    & $npm.Source run build
+    if ($LASTEXITCODE -ne 0) { throw 'Frontend production build failed.' }
+} finally {
+    Pop-Location
+}
+if (-not (Test-Path -LiteralPath (Join-Path $frontend 'dist') -PathType Container)) {
+    throw 'Frontend build did not produce frontend/dist.'
+}
+
 if (-not $InnoCompiler) {
     $InnoCompiler = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 }
@@ -48,8 +67,8 @@ if (-not (Test-Path -LiteralPath $scannerBin -PathType Leaf)) {
     throw "Expected native scanner executable at $scannerBin"
 }
 
-& $PythonExe -c "import struct, sys; assert sys.version_info[:2] == (3, 12) and struct.calcsize('P') == 8; import blake3"
-if ($LASTEXITCODE -ne 0) { throw 'Use Windows x64 Python 3.12 with requirements-build.txt installed.' }
+& $PythonExe -c "import importlib.metadata, struct, sys; assert sys.version_info[:2] == (3, 12) and struct.calcsize('P') == 8; import blake3, webview, clr_loader; assert importlib.metadata.version('pywebview') == '6.2.1'"
+if ($LASTEXITCODE -ne 0) { throw 'Use Windows x64 Python 3.12 with hashed requirements-build.txt installed.' }
 & $PythonExe check_i18n.py
 if ($LASTEXITCODE -ne 0) { throw 'i18n check failed.' }
 & $PythonExe -m unittest discover -s tests

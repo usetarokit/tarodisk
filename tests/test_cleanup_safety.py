@@ -159,8 +159,10 @@ class CloseDuringCleanupTests(unittest.TestCase):
         report.finish(0, 10, ())
         report.start(1)
         report.finish(1, 0, ('unavailable',))
-        with patch.object(devpages, 'save_cache', return_value=True) as save:
+        with patch.object(devpages, 'save_cache', return_value=True) as save, \
+                patch.object(devpages.history, 'record', return_value=True) as record:
             self.assertTrue(report.save())
+        self.assertEqual(record.call_args.args[0]['kind'], 'quick')
         name, data = save.call_args.args
         self.assertEqual(name, 'last-cleanup')
         self.assertEqual([item['status'] for item in data['items']], ['completed', 'skipped', 'not_started'])

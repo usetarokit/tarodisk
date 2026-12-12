@@ -18,6 +18,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import charts
 import cleaners
+import history
 import i18n
 import projects
 import windows
@@ -226,8 +227,13 @@ class CleanupReport:
                 break
 
     def save(self):
-        return save_cache('last-cleanup', {'kind': self.kind, 'items': self.items, 'space_delta': self.space_delta,
-                                           'elapsed': None if self.elapsed is None else round(self.elapsed, 1)})
+        """The last cleanup for the dashboard, and one entry in the activity log. Nothing started, nothing logged."""
+        saved = save_cache('last-cleanup', {'kind': self.kind, 'items': self.items, 'space_delta': self.space_delta,
+                                            'elapsed': None if self.elapsed is None else round(self.elapsed, 1)})
+        if any(item['status'] != 'not_started' for item in self.items):
+            saved = history.record(history.from_report(self.kind, self.items, self.space_delta, self.elapsed),
+                                   DATA) and saved
+        return saved
 
 
 class Page:

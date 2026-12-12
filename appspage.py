@@ -1,6 +1,8 @@
 """Installed programs page: sizes, install dates and last use, with each program's own uninstaller."""
 
 import os
+import sys
+import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, ttk
@@ -8,9 +10,13 @@ from tkinter import messagebox, ttk
 import apps
 import cleaners
 import charts
+import devpages
 import games
 import gametitles
-from devpages import BG, INK, MUTED, Page, load_cache, pretty, save_cache, stamp, ui_font
+import history
+import windows
+from devpages import (BG, INK, MUTED, OFF, ON, CleanupReport, Page, load_cache, pretty, save_cache,
+                      show_cleanup_report, stamp, ui_font)
 from i18n import t
 
 WATCH_EVERY_MS = 3000  # how often a started uninstaller's registry entry is checked
@@ -44,7 +50,7 @@ class InstalledApps(Page):
         self.sort = ('size', True)
         self.loaded = False
         self.admin = cleaners.is_admin()
-        self.watching = {}  # registry key -> (name, deadline)
+        self.watching = {}  # registry key -> (program, deadline)
 
         self.find_button = ttk.Button(self.actions, text=t('apps.btn_rescan'), style='Primary.TButton', command=self.start)
         self.find_button.pack(side='right')
@@ -176,7 +182,11 @@ class InstalledApps(Page):
         self.describe()
 
     def handle(self, event, value):
-        if event == 'status':
+        if event == 'leftovers':
+            self.offer_leftovers(*value)
+        elif event == 'leftovers_done':
+            self.leftovers_done(*value)
+        elif event == 'status':
             self.status.set(value)
         elif event == 'found':
             self.add(value)
@@ -348,7 +358,7 @@ class InstalledApps(Page):
                 self.open_settings()
             return
         self.status.set(t('apps.uninstall_started', name=item.name))
-        self.watching[item.key] = (item.name, time.monotonic() + WATCH_FOR_S)
+        self.watching[item.key] = (item, time.monotonic() + WATCH_FOR_S)
         if len(self.watching) == 1:
             self.root.after(WATCH_EVERY_MS, self.watch)
 
@@ -357,11 +367,13 @@ class InstalledApps(Page):
         if not self.frame.winfo_exists():
             return
         now = time.monotonic()
-        for key, (name, deadline) in list(self.watching.items()):
+        for key, (item, deadline) in list(self.watching.items()):
             if not apps.still_installed(key):
                 del self.watching[key]
                 self.forget(key)
-                self.status.set(t('apps.uninstall_done', name=name))
+                self.status.set(t('apps.uninstall_done', name=item.name))
+                history.record(history.uninstall_entry(item.name, item.version, item.size, item.path), devpages.DATA)
+                self.root.after(apps.LEFTOVER_WAIT_MS, lambda item=item: self.look_for_leftovers(item))
             elif now > deadline:
                 del self.watching[key]
         if self.watching:
@@ -379,3 +391,161 @@ class InstalledApps(Page):
             save_cache('apps', [item.to_json() for item in self.found.values()], when=when)
         self.update_summary()
         self.describe()
+
+    # ---- leftovers ----
+
+    def look_for_leftovers(self, item):
+        """Search, off the UI thread, for folders the finished uninstaller left behind."""
+        if not self.frame.winfo_exists() or self.app.closing:
+            return
+        if self.busy:  # a refresh is refilling the list: wait for the whole list
+            self.root.after(500, lambda: self.look_for_leftovers(item))
+            return
+        remaining = list(self.found.values())
+        own = [str(devpages.DATA)]
+        if getattr(sys, 'frozen', False):
+            own.append(os.path.dirname(sys.executable))
+        self.status.set(t('apps.leftovers_looking', name=item.name))
+
+        def search():
+            try:
+                if apps.still_installed(item.key):  # reinstalled meanwhile
+                    found = []
+                else:
+                    found = apps.find_leftovers(item, remaining + apps.installed_now(item.key), threading.Event(),
+                                                own=own)
+            except OSError:
+                found = []
+            self.events.put(('leftovers', (item, found)))
+
+        threading.Thread(target=search, daemon=True).start()
+
+    def offer_leftovers(self, item, found):
+        if not found:
+            self.status.set(t('apps.leftovers_none', name=item.name))
+            return
+        self.status.set(t('apps.leftovers_found', name=item.name, count=len(found),
+                          size=pretty(sum(entry.size for entry in found))))
+        chosen = self.choose_leftovers(item, found)
+        if chosen:
+            self.recycle_leftovers(item, chosen)
+
+    def choose_leftovers(self, item, found):
+        """A list of folders with ticks: the program folder ticked, data folders not. Returns the ticked ones."""
+        px = self.px
+        dialog = tk.Toplevel(self.root)
+        dialog.title(t('apps.leftovers_title'))
+        dialog.transient(self.root)
+        dialog.geometry(f'{px(820)}x{px(460)}')
+        dialog.minsize(px(560), px(320))
+        panel = ttk.Frame(dialog, padding=px(16))
+        panel.pack(fill='both', expand=True)
+        ttk.Label(panel, text=t('apps.leftovers_heading', name=item.name), font=(ui_font(), 12, 'bold'),
+                  wraplength=px(780)).pack(anchor='w')
+        note = ttk.Label(panel, text=t('apps.leftovers_note'), foreground='#8a2b0c', wraplength=px(780),
+                         justify='left')
+        note.pack(anchor='w', pady=(4, 8))
+        footer = ttk.Frame(panel)
+        footer.pack(side='bottom', fill='x', pady=(10, 0))
+        box = ttk.Frame(panel)
+        box.pack(fill='both', expand=True)
+        tree = ttk.Treeview(box, columns=('kind', 'size'), selectmode='browse', height=8)
+        bar = ttk.Scrollbar(box, orient='vertical', command=tree.yview)
+        tree.configure(yscrollcommand=bar.set)
+        tree.grid(row=0, column=0, sticky='nsew')
+        bar.grid(row=0, column=1, sticky='ns')
+        box.rowconfigure(0, weight=1)
+        box.columnconfigure(0, weight=1)
+        tree.heading('#0', text=t('apps.leftovers_col_path'), anchor='w')
+        tree.heading('kind', text=t('apps.leftovers_col_kind'), anchor='w')
+        tree.heading('size', text=t('apps.col_size'), anchor='e')
+        tree.column('#0', width=px(500), stretch=True)
+        tree.column('kind', width=px(170), anchor='w', stretch=False)
+        tree.column('size', width=px(100), anchor='e', stretch=False)
+        rows = {}
+        ticked = set()
+        for entry in found:
+            iid = tree.insert('', 'end')
+            rows[iid] = entry
+            if entry.kind == 'program':
+                ticked.add(iid)
+        answer = {'ok': False}
+        action = ttk.Button(footer, style='Primary.TButton')
+        keep = ttk.Button(footer, text=t('apps.leftovers_keep'), command=dialog.destroy)
+
+        def render():
+            for iid, entry in rows.items():
+                tree.item(iid, text=f"{ON if iid in ticked else OFF}  {entry.path}",
+                          values=(t(f'apps.leftovers_kind_{entry.kind}'), pretty(entry.size)))
+            size = sum(rows[iid].size for iid in ticked)
+            action.configure(text=t('apps.leftovers_recycle', count=len(ticked), size=pretty(size)))
+            action.state(['!disabled'] if ticked else ['disabled'])
+
+        def toggle(iid):
+            if iid in rows:
+                ticked.symmetric_difference_update({iid})
+                render()
+
+        def accept():
+            answer['ok'] = True
+            dialog.destroy()
+
+        def open_folder(_event=None):
+            entry = rows.get(tree.focus())
+            if entry:
+                try:
+                    os.startfile(entry.path)
+                except OSError as error:
+                    messagebox.showerror(t('dialog.cannot_open'), str(error), parent=dialog)
+
+        tree.bind('<Button-1>', lambda event: toggle(tree.identify_row(event.y))
+                  if tree.identify_region(event.x, event.y) in ('tree', 'cell') else None)
+        tree.bind('<space>', lambda _: toggle(tree.focus()))
+        tree.bind('<Double-1>', open_folder)
+        action.configure(command=accept)
+        action.pack(side='right')
+        keep.pack(side='right', padx=8)
+        ttk.Button(footer, text=t('btn.open_explorer'), command=open_folder).pack(side='left')
+        keep.focus_set()
+        render()
+        dialog.bind('<Escape>', lambda _: dialog.destroy())
+        dialog.grab_set()
+        self.root.wait_window(dialog)
+        return [rows[iid] for iid in rows if iid in ticked] if answer['ok'] else []
+
+    def recycle_leftovers(self, item, chosen):
+        if self.cleanup_blocked():
+            return
+        hwnd = int(self.root.wm_frame(), 0)
+        report = CleanupReport('leftovers', [entry.path for entry in chosen])
+
+        def task():
+            removed, errors = [], []
+            report.begin_space(entry.path for entry in chosen)
+            for index, entry in enumerate(chosen):
+                if self.cancel.is_set():
+                    break
+                report.start(index)
+                self.events.put(('status', t('apps.leftovers_recycling', current=index + 1, total=len(chosen),
+                                             path=entry.path)))
+                try:
+                    if not apps.still_leftover(entry, item.key):
+                        raise OSError(t('apps.leftovers_changed'))
+                    windows.recycle(entry.path, hwnd)
+                    removed.append(entry)
+                    report.finish(index, entry.size, ())
+                except OSError as error:
+                    detail = f'{entry.path}\n{error}'
+                    errors.append(detail)
+                    report.finish(index, 0, (detail,))
+            report.finish_space()
+            self.events.put(('leftovers_done', (report, removed, errors)))
+
+        self.run(task, cleanup=report)
+
+    def leftovers_done(self, report, removed, errors):
+        headline = t('apps.leftovers_done', count=len(removed), size=pretty(sum(entry.size for entry in removed)),
+                     errors=len(errors))
+        self.status.set(headline + '\n' + report.space_summary())
+        show_cleanup_report(self.root, self.px, headline, report,
+                            [f'{pretty(entry.size):>12}   {entry.path}' for entry in removed], errors)

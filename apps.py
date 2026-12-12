@@ -468,6 +468,158 @@ def matches(app, code, now=None):
     return True
 
 
+# ---- leftovers after uninstalling ----
+
+# Folder names that hold many programs' data or mean nothing on their own: never one program's leftovers.
+GENERIC = frozenset((
+    'microsoft', 'windows', 'google', 'apple', 'intel', 'nvidia', 'amd', 'realtek', 'common', 'commonfiles',
+    'temp', 'tmp', 'cache', 'caches', 'programs', 'packages', 'data', 'user', 'users', 'local', 'locallow',
+    'roaming', 'application', 'applications', 'app', 'apps', 'tools', 'bin', 'setup', 'installer', 'update',
+    'updater', 'uninstall', 'crashdumps', 'crashpad', 'default', 'system', 'software', 'publisher',
+    'tarokit', 'diskinspector', 'tarodisk',
+))
+LEFTOVER_WAIT_MS = 5000  # uninstallers often finish deleting files after their registry entry is gone
+
+
+@dataclass
+class Leftover:
+    path: str
+    size: int
+    kind: str  # 'program': the program folder the uninstaller left; 'data': settings or caches in AppData or ProgramData
+
+
+def name_key(text):
+    """'Mozilla Firefox (x64 zh-TW) 128.0' -> 'mozillafirefox': letters and digits, no version or architecture."""
+    text = re.sub(r'\(.*?\)|\[.*?\]', ' ', str(text).casefold())
+    text = re.sub(r'(?<![a-z0-9])(v?\d+(\.\d+)+|v\d+|x64|x86|64-bit|32-bit|amd64|arm64)(?![a-z0-9])', ' ', text)
+    return re.sub(r'[\W_]+', '', text)
+
+
+def meaningful(key):
+    if not key or key in GENERIC:
+        return False
+    return len(key) >= 3 or not key.isascii()  # CJK names such as 原神 are two characters
+
+
+def leftover_names(app):
+    """Folder names that would belong to this program: its folder's name, its name, and its name without the publisher."""
+    names = {name_key(app.name)}
+    if app.path:
+        names.add(name_key(os.path.basename(app.path.rstrip('\\'))))
+    publisher = name_key(app.publisher)
+    for name in list(names):
+        if publisher and name.startswith(publisher) and len(name) > len(publisher):
+            names.add(name[len(publisher):])
+    return {name for name in names if meaningful(name)}
+
+
+def data_roots():
+    """Where settings and caches live. Not %LOCALAPPDATA%\\Programs: that holds programs, and a program's own folder
+    is found from its registry entry instead."""
+    roots = [_env('APPDATA'), _env('LOCALAPPDATA'), _env('ProgramData')]
+    return [root for root in dict.fromkeys(roots) if root]
+
+
+def linked(path):
+    """A link, junction or offline placeholder: never offered, because recycling it could reach somewhere else."""
+    try:
+        return bool(unsafe(os.lstat(path)))
+    except OSError:
+        return True
+
+
+def overlaps(path, protected):
+    return any(inside(path, other) or inside(other, path) for other in protected)
+
+
+def find_leftovers(app, remaining, cancel, *, roots=None, own=(), blocked=None, isdir=os.path.isdir,
+                   measure_folder=None):
+    """Folders the uninstalled app left behind, biggest first.
+
+    remaining are the programs still installed: a folder that is, contains or sits inside one of their folders,
+    or that carries one of their names or publishers, is never offered. own are folders this app itself uses.
+    Nothing is deleted here.
+    """
+    blocked = blocked or blocked_folders()
+    measure_folder = measure_folder or (lambda folder: measure(folder, set(), cancel))
+    protected = {normal(other.path) for other in remaining if other.path}
+    protected.update(normal(path) for path in own if path)
+    taken = set()
+    for other in remaining:
+        taken |= leftover_names(other)
+        publisher = name_key(other.publisher)
+        if publisher:
+            taken.add(publisher)
+    names = leftover_names(app) - taken
+    publisher = name_key(app.publisher)
+    home = normal(app.path)
+    found = {}
+
+    def offer(path, kind):
+        norm = normal(path)
+        if norm in found or not acceptable(path, blocked) or overlaps(norm, protected):
+            return
+        if kind == 'data' and home and inside(home, norm) and norm != home:
+            return  # a folder holding the program folder is wider than this program's settings
+        if not isdir(path) or linked(path):
+            return
+        found[norm] = (path, kind)
+
+    if app.path:
+        offer(app.path, 'program')
+    for root in roots if roots is not None else data_roots():
+        if cancel.is_set():
+            break
+        try:
+            children = [entry.name for entry in os.scandir(root) if entry.is_dir(follow_symlinks=False)]
+        except OSError:
+            continue
+        for child in children:
+            key = name_key(child)
+            if key in names:
+                offer(os.path.join(root, child), 'data')
+            elif publisher and key == publisher and meaningful(key) and key not in taken:
+                # Publisher\Program: only the program's own subfolder, never the publisher's folder itself.
+                nested = os.path.join(root, child)
+                try:
+                    inner = [entry.name for entry in os.scandir(nested) if entry.is_dir(follow_symlinks=False)]
+                except OSError:
+                    continue
+                for name in inner:
+                    if name_key(name) in names:
+                        offer(os.path.join(nested, name), 'data')
+    result = []
+    for path, kind in found.values():
+        if cancel.is_set():
+            break
+        size, exes = measure_folder(path)
+        if kind == 'data' and exes:
+            continue  # a settings folder holding programs may be another install, such as a second Python
+        result.append(Leftover(path, size, kind))
+    result.sort(key=lambda item: (item.kind != 'program', -item.size))
+    return result
+
+
+def installed_now(exclude_key, entries=None):
+    """Every program the registry lists right now, hidden components included, as protection for find_leftovers.
+
+    Read fresh because the page's list may be from an older search or half filled by a running one.
+    """
+    blocked = blocked_folders()
+    result = []
+    for entry in read_entries() if entries is None else entries:
+        if entry['key'] == exclude_key or not (entry['name'] or entry['location'] or entry['uninstall']):
+            continue
+        result.append(App(entry['key'], entry['name'], entry['publisher'], entry['version'], 0, '', 0, '', 0, '',
+                          resolve_folder(entry, blocked)))
+    return result
+
+
+def still_leftover(item, key):
+    """Recheck right before recycling: the program is still gone and the folder is still a plain folder."""
+    return not still_installed(key) and os.path.isdir(item.path) and not linked(item.path) and acceptable(item.path)
+
+
 # ---- uninstalling ----
 
 def uninstall_command(key):

@@ -11,3 +11,4 @@ native/tarodisk-scanner/target/
 # Local scan diagnostics (contain real file paths)
 scan-*.jsonl
 logs/
+node_modules/

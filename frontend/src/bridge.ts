@@ -1,0 +1,149 @@
+import { ref, shallowRef } from 'vue'
+
+export type BootConfig = {
+  appearance: 'system' | 'light' | 'dark'
+  resolvedTheme: 'light' | 'dark'
+  locale: string
+  version: string
+  fastSplash: boolean
+  strings: Record<string, string>
+}
+
+const DEFAULT_BOOT: BootConfig = {
+  appearance: 'system',
+  resolvedTheme: window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light',
+  locale: 'zh-tw',
+  version: '',
+  fastSplash: false,
+  strings: {
+    'app.brand_name': 'TaroDisk',
+    'app.tagline': 'RAM and SSDs are so expensive!',
+    'app.splash_starting': 'Starting…',
+    'app.startup_failed': 'Startup Failed',
+    'web.retry': 'Retry',
+    'win.minimize': 'Minimize',
+    'win.maximize': 'Maximize',
+    'win.restore': 'Restore',
+    'btn.close': 'Close',
+  },
+}
+
+function readBoot(): BootConfig {
+  try {
+    const raw = document.getElementById('tarodisk-boot')?.textContent
+    if (!raw) return DEFAULT_BOOT
+    const parsed = JSON.parse(raw)
+    const mode = ['system', 'light', 'dark'].includes(parsed?.appearance) ? parsed.appearance : 'system'
+    const resolvedTheme = parsed?.resolvedTheme === 'dark' || parsed?.resolvedTheme === 'light'
+      ? parsed.resolvedTheme
+      : (mode === 'dark' ? 'dark' : mode === 'light' ? 'light' : DEFAULT_BOOT.resolvedTheme)
+    return {
+      appearance: mode,
+      resolvedTheme,
+      locale: typeof parsed?.locale === 'string' && parsed.locale ? parsed.locale : DEFAULT_BOOT.locale,
+      version: typeof parsed?.version === 'string' ? parsed.version : '',
+      fastSplash: Boolean(parsed?.fastSplash),
+      strings: {
+        ...DEFAULT_BOOT.strings,
+        ...(parsed?.strings && typeof parsed.strings === 'object' ? parsed.strings : {}),
+      },
+    }
+  } catch {
+    return DEFAULT_BOOT
+  }
+}
+
+export const boot: BootConfig = readBoot()
+export const appearance = ref(boot.appearance)
+export const state = shallowRef<any>(null)
+export const error = ref('')
+export const pending = ref(false)
+const messages = shallowRef<Record<string,string>>(boot.strings)
+
+document.documentElement.lang = boot.locale
+document.documentElement.dataset.theme = boot.resolvedTheme
+
+export function t(key: string, args: Record<string,any> = {}): string {
+  const template = messages.value[key] ?? key
+  return template.replace(/\{(\w+)(?::([^}]*))?\}/g, (raw, name, fmt) => {
+    const value = args[name]
+    if (value === undefined) return raw
+    if (typeof value !== 'number' || !fmt) return String(value)
+    const digits = fmt.match(/\.(\d+)f/)?.[1]
+    return value.toLocaleString('en-US', {
+      useGrouping: fmt.includes(','), minimumFractionDigits: Number(digits ?? 0),
+      maximumFractionDigits: Number(digits ?? 0)
+    })
+  })
+}
+export function pretty(bytes: number | null | undefined) {
+  if (bytes == null || !Number.isFinite(bytes)) return '—'
+  let value = bytes
+  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  let i = 0
+  while (Math.abs(value) >= 1024 && i < units.length - 1) {
+    value /= 1024
+    i++
+  }
+  return value.toLocaleString('en-US', { maximumFractionDigits: i ? 2 : 0 }) + ' ' + units[i]
+}
+
+let chain = Promise.resolve()
+let reading = false
+let polling = false
+async function call(name: string, args: Record<string,unknown>) {
+  const api = (window as any).pywebview?.api
+  if (!api) throw new Error(boot.strings['app.startup_failed'] || 'Startup Failed')
+  const reply = await api.request(name, args)
+  if (!reply) return
+  if (reply.error) throw new Error(reply.error)
+  if (reply.catalog) {
+    messages.value = reply.catalog
+    document.documentElement.lang = reply.state.locale
+  }
+  if (reply.appearance || reply.state?.theme) appearance.value = reply.appearance || reply.state.theme
+  if (reply.state) state.value = reply.state
+  return reply.result
+}
+export function act(name: string, args: Record<string,unknown> = {}): Promise<any> {
+  const action = name !== 'snapshot'
+  if (action) {
+    pending.value = true
+    error.value = ''
+  }
+  chain = chain.then(() => call(name, args)).catch(reason => {
+    error.value = String(reason.message ?? reason)
+  }).finally(() => { if (action) pending.value = false })
+  return chain
+}
+export async function start() {
+  await act('bootstrap')
+  if (!state.value || polling) return
+  polling = true
+  async function poll() {
+    if (!reading && !pending.value && !document.hidden) {
+      reading = true
+      await act('snapshot')
+      reading = false
+    }
+    setTimeout(poll, state.value?.busy || state.value?.readingHealth ? 250 : 900)
+  }
+  void poll()
+}
+export function windowDrag(hit = 'caption') {
+  return (window as any).pywebview?.api?.window_drag?.(hit)
+}
+export function windowMinimize() {
+  return (window as any).pywebview?.api?.window_minimize?.()
+}
+export async function windowToggleMaximize(): Promise<boolean> {
+  const res = await (window as any).pywebview?.api?.window_toggle_maximize?.()
+  return Boolean(res?.maximized)
+}
+export async function windowState(): Promise<{ maximized: boolean }> {
+  const res = await (window as any).pywebview?.api?.window_state?.()
+  return { maximized: Boolean(res?.maximized) }
+}
+export function windowClose() {
+  return (window as any).pywebview?.api?.window_close?.()
+}

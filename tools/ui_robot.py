@@ -43,6 +43,41 @@ import windows  # noqa: E402
 import app as disk_app  # noqa: E402
 from i18n import t  # noqa: E402
 
+# Every window the robot opens (main window, splash, dialogs, reports) stays mapped, so layout and clicks
+# behave as on screen, but fully transparent, so a test run never puts the classic UI in the user's way.
+_real_wm_attributes = tk.Wm.wm_attributes
+
+
+def _invisible_attributes(self, *args, **kwargs):
+    args = list(args)
+    for index, value in enumerate(args[:-1]):
+        if value == '-alpha':
+            args[index + 1] = 0.0
+    if 'alpha' in kwargs:
+        kwargs['alpha'] = 0.0
+    return _real_wm_attributes(self, *args, **kwargs)
+
+
+tk.Wm.wm_attributes = tk.Wm.attributes = _invisible_attributes
+_real_toplevel_init = tk.Toplevel.__init__
+
+
+def _invisible_toplevel(self, *args, **kwargs):
+    _real_toplevel_init(self, *args, **kwargs)
+    _real_wm_attributes(self, '-alpha', 0.0)
+
+
+tk.Toplevel.__init__ = _invisible_toplevel
+_real_tk_init = tk.Tk.__init__
+
+
+def _invisible_tk(self, *args, **kwargs):
+    _real_tk_init(self, *args, **kwargs)
+    _real_wm_attributes(self, '-alpha', 0.0)
+
+
+tk.Tk.__init__ = _invisible_tk
+
 DATA = devpages.DATA
 assert str(DATA).startswith(str(SANDBOX)), DATA
 TIMEOUT = 90  # seconds; creating a window can be very slow on a busy PC
@@ -100,6 +135,11 @@ launched = []
 apps.uninstall_command = lambda key: f'"C:\\Fake\\{key}\\unins000.exe"' if key in installed else ''
 apps.still_installed = lambda key: key in installed
 apps.launch = lambda command, hwnd=None: launched.append(command)
+leftover_offers = {}  # program name -> the leftover folders the fake search reports after it is uninstalled
+apps.find_leftovers = lambda app, remaining, cancel, **options: list(leftover_offers.get(app.name, ()))
+apps.installed_now = lambda exclude_key, entries=None: []
+apps.still_leftover = lambda item, key: key not in installed and os.path.isdir(item.path)
+apps.LEFTOVER_WAIT_MS = 50
 
 # Nothing outside the sandbox opens or moves: record instead.
 opened = []
@@ -718,10 +758,35 @@ def scenario_installed_apps_filter_uninstall_and_vanish(robot):
     finally:
         robot.dialogs.answers.pop('askyesno')
     assert launched == ['"C:\\Fake\\HKLM64\\big\\unins000.exe"'], launched
+    # The uninstaller leaves its program folder and a settings folder behind. Only the program folder is ticked,
+    # so only it goes to the Recycle Bin; the settings folder stays.
+    settings_folder = SANDBOX / 'Roaming' / 'Big Tool'
+    fill(settings_folder)
+    leftover_offers['Big Tool'] = [apps.Leftover(str(folder), 4096, 'program'),
+                                   apps.Leftover(str(settings_folder), 2048, 'data')]
+    recycled.clear()
+    robot.answer(t('apps.leftovers_title'), t('apps.leftovers_recycle', count=1, size=devpages.pretty(4096)))
     installed.discard('HKLM64\\big')  # the uninstaller finished
     robot.wait(lambda: 'Big Tool' not in names(), 'the uninstalled program to leave the list', timeout=15)
     _, saved = devpages.load_cache('apps')
     assert [row['name'] for row in saved] == ['Small Util'], saved
+    report = robot.dialog(t('quick.report_title'))
+    robot.idle()
+    assert recycled == [str(folder)], f'recycled {recycled}'
+    assert not folder.exists() and settings_folder.is_dir(), 'only the ticked leftover may be recycled'
+    assert str(folder) in robot.report_text(report)
+    robot.click(robot.button(report, t('btn.close')))
+    leftover_offers.clear()
+    # The activity log lists the leftover cleanup above the uninstall, newest first.
+    robot.nav('history')
+    log_page = robot.app.pages['history']
+    kinds = [log_page.entries[iid]['kind'] for iid in log_page.tree.get_children()]
+    assert kinds[:2] == ['leftovers', 'uninstall'], kinds
+    first = log_page.tree.get_children()[0]
+    robot.click_tree_row(log_page.tree, first)
+    detail = log_page.detail.get('1.0', 'end')
+    assert str(folder) in detail and devpages.pretty(4096) in detail, detail
+    robot.nav('apps')
     # A program removed outside TaroDisk is explained and dropped instead of starting a missing uninstaller.
     installed.discard('HKCU\\small')
     robot.click_tree_row(page.tree, page.tree.get_children()[0])
@@ -731,7 +796,7 @@ def scenario_installed_apps_filter_uninstall_and_vanish(robot):
     fake['apps'] = []
 
 
-def scenario_game_folder_asks_once_then_remembers(robot):
+def scenario_game_folder_opens_games_directly(robot):
     app, library = robot.app, GAMES_DIR / 'SteamLibrary'
     inside, outside = library / 'steamapps' / 'common' / 'Demo Quest', GAMES_DIR / 'Other' / 'Tiny Game'
     fill(inside)
@@ -742,34 +807,18 @@ def scenario_game_folder_asks_once_then_remembers(robot):
     page = app.pages['games']
     robot.click(page.find_button)
     robot.idle()
-    saved = lambda: disk_app.i18n.read_settings().get('game_folders')
-    title = t('gamejump.title')
     try:
         robot.nav('overview')
         app.open_folder(str(outside.parent))
-        assert app.active_page == 'overview' and app.folder == str(outside.parent), 'asked about an ordinary folder'
-        # Closing the question neither goes anywhere nor counts as an answer.
-        robot.root.after(300, lambda: robot.dialog(title).destroy())
+        assert app.active_page == 'overview' and app.folder == str(outside.parent), 'opened an ordinary folder on Games'
         app.open_folder(str(library))
-        assert saved() is None and app.folder == str(outside.parent), f'closing it saved {saved()}'
-        robot.answer(title, t('gamejump.go'))
-        app.open_folder(str(library))
-        assert saved() == 'games' and app.active_page == 'games', f'{saved()}, {app.active_page}'
+        assert app.active_page == 'games', f'expected games page, got {app.active_page}'
         shown = [page.found[iid].path for iid in page.tree.get_children()]
         assert shown == [str(inside)], f'the Games page lists {shown}'
         robot.nav('overview')
-        app.open_folder(str(library))  # a second question would block here until the robot gave up
-        assert app.active_page == 'games', 'the answer was not remembered'
-        robot.nav('settings') if 'settings' in app.nav else app.show('settings')
-        settings = app.pages['settings']
-        assert settings.game_folders.get() == t('gamejump.go'), settings.game_folders.get()
-        settings.game_folders.set(t('gamejump.browse'))
-        settings.save_game_folders()
-        robot.nav('overview')
-        app.open_folder(str(library))
-        assert app.active_page == 'overview' and app.folder == str(library), 'browsing was not respected'
+        app.browse_folder(str(library))
+        assert app.active_page == 'overview' and app.folder == str(library), 'explicit folder browsing failed'
     finally:
-        disk_app.i18n.update_settings(game_folders='ask')
         app.folder = None
         fake['games'] = []
         page.platform_filter.set(t('games.filter_all_platforms'))

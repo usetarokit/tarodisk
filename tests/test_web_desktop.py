@@ -1,0 +1,230 @@
+"""Contract tests for the local desktop bridge. No real files or shell actions."""
+import json
+import re
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+import app
+import i18n
+import web_desktop
+import web_explorer
+
+
+class DesktopBridgeTests(unittest.TestCase):
+    def setUp(self):
+        self.app = Mock(active_page='dashboard', closing=False, drive_list=[('D:\\', True)])
+        self.app.root.grab_current.return_value = None
+        self.app.busy_anywhere.return_value = False
+        self.control = web_desktop.Controller(self.app, app)
+        self.control.snapshot = Mock(return_value={'mode': 'dashboard'})
+
+    def test_catalog_and_deduplication(self):
+        response = self.control.request('bootstrap', {})
+        self.assertEqual(response['catalog']['nav.dashboard'], i18n.t('nav.dashboard'))
+        json.dumps(response, allow_nan=False)
+        self.assertEqual(self.control.request('snapshot', {}), {})
+        self.control.snapshot.return_value = {'mode': 'overview'}
+        self.assertEqual(self.control.request('snapshot', {})['state']['mode'], 'overview')
+        self.assertIn('catalog', self.control.request('bootstrap', {}))
+
+    def test_native_grab_blocks_navigation_and_close(self):
+        dialog = self.app.root.grab_current.return_value = Mock()
+        for action in ('close', 'navigate', 'drive'):
+            self.control.request(action, {'mode': 'settings', 'root': 'D:\\'})
+        self.app.close.assert_not_called()
+        self.app.show.assert_not_called()
+        self.app.start_scan.assert_not_called()
+        dialog.winfo_toplevel.return_value.lift.assert_called()
+
+    def test_scope_only_and_scan_are_distinct(self):
+        self.control.request('scope', {'root': 'D:\\'})
+        self.app.scope.set.assert_called_once_with('D:\\')
+        self.app.show.assert_called_once_with('overview')
+        self.app.start_scan.assert_not_called()
+        self.control.request('drive', {'root': 'D:\\'})
+        self.app.start_scan.assert_called_once_with()
+        for root in ['unknown', 'C:\\']:
+            with self.assertRaises(ValueError):
+                self.control.request('drive', {'root': root})
+        self.app.start_scan.assert_called_once_with()
+
+    def test_scan_all_selects_all_fixed_drives_and_starts_scan(self):
+        self.control.request('scan_all', {})
+        self.app.scope.set.assert_called_once_with(app.scope_all())
+        self.app.show.assert_called_once_with('overview')
+        self.app.start_scan.assert_called_once_with()
+
+    def test_expired_selection_rejects_entire_batch(self):
+        self.app.rows = {'current': {}}
+        self.assertEqual(web_explorer.select(self.app, {'ids': ['current', 'expired']}), [])
+        self.app.table.selection_set.assert_not_called()
+
+    def test_first_run_measures_only_once_and_does_not_scan(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.app.index_directory = Path(folder)
+            self.app.scan_date = None
+            self.control.first_run = True
+            for _ in range(2):
+                self.control.request('bootstrap', {})
+            self.app.page_for.assert_called_once_with('quick')
+            self.app.start_scan.assert_not_called()
+            self.control.request('stop_measure', {})
+            self.app.page_for.return_value.cancel.set.assert_called_once()
+            (Path(folder) / 'quick.json').write_text('{}')
+            self.control.first_run = True
+            self.control.request('bootstrap', {})
+            self.app.page_for.assert_called_once()
+
+    def test_drive_scan_allowed_during_first_estimate_only(self):
+        self.app.busy_anywhere.return_value = True
+        self.app.job = None
+        self.app.cleanup_active = False
+        self.app.pages = {'quick': Mock(busy=True)}
+        self.control.measuring = self.app.pages['quick']
+        self.assertTrue(self.control.can_scan())
+        self.app.cleanup_active = True
+        self.assertFalse(self.control.can_scan())
+        self.app.cleanup_active = False
+        self.app.job = 'scan'
+        self.assertFalse(self.control.can_scan())
+
+    @patch('app.cleaners.relaunch_as_admin')
+    @patch('app.cleaners.is_admin', return_value=False)
+    @patch('app.i18n.read_settings', return_value={})
+    def test_elevation_is_opt_in_and_does_not_loop(self, settings, admin, launch):
+        args = ['--page', 'overview', '--scope', 'D:\\']
+        self.assertFalse(app.request_startup_admin(args))
+        launch.assert_not_called()
+        settings.return_value = {'always_admin': True}
+        launch.return_value = False
+        self.assertFalse(app.request_startup_admin(args))
+        self.assertEqual(launch.call_args.args[1], [*args, '--admin-requested'])
+        self.assertFalse(app.request_startup_admin([*args, '--admin-requested']))
+        admin.return_value = True
+        self.assertFalse(app.request_startup_admin(args))
+        launch.assert_called_once()
+
+    @patch('disk_health.collect')
+    def test_health_query_is_nonblocking_cached_and_single_flight(self, collect):
+        gate = threading.Event()
+        def sample():
+            gate.wait(3)
+            return [{'number': 0, 'used': 0}]
+        collect.side_effect = sample
+        reader = web_desktop.HealthReader()
+        self.assertTrue(reader.snapshot()['busy'])
+        first = reader.worker
+        self.assertTrue(reader.snapshot(refresh=True)['busy'])
+        self.assertIs(first, reader.worker)
+        gate.set()
+        first.join(3)
+        self.assertEqual(reader.snapshot()['disks'][0]['used'], 0)
+        collect.assert_called_once()
+        reader.snapshot(refresh=True)
+        reader.worker.join(3)
+        self.assertEqual(collect.call_count, 2)
+
+    def test_boot_html_injection_and_escaping(self):
+        payload = {'version': '0.3.4', 'strings': {'note': '</script><script>alert(1)</script> & ok'}}
+        html = '<!doctype html><html><head><title>T</title></head><body></body></html>'
+        injected = web_desktop.inject_boot_html(html, payload)
+        self.assertIn('id="tarodisk-boot"', injected)
+        self.assertNotIn('</script><script>', injected)
+        match = re.search(r'<script id="tarodisk-boot" type="application/json">(.*?)</script></head>', injected)
+        self.assertIsNotNone(match)
+        self.assertEqual(json.loads(match.group(1)), payload)
+        fallback = web_desktop.inject_boot_html('<div id="app"></div>', payload)
+        self.assertTrue(fallback.startswith('<script id="tarodisk-boot"'))
+
+    def test_theme_resolution_and_initial_background(self):
+        with patch.object(web_desktop, '_windows_prefers_dark', return_value=True):
+            self.assertEqual(web_desktop.resolve_theme('system'), 'dark')
+            self.assertEqual(web_desktop.initial_background_color('system'), '#101922')
+        with patch.object(web_desktop, '_windows_prefers_dark', return_value=False):
+            self.assertEqual(web_desktop.resolve_theme('system'), 'light')
+            self.assertEqual(web_desktop.initial_background_color('system'), '#F3F6FA')
+        self.assertEqual(web_desktop.resolve_theme('dark'), 'dark')
+        self.assertEqual(web_desktop.initial_background_color('dark'), '#101922')
+        self.assertEqual(web_desktop.resolve_theme('light'), 'light')
+        self.assertEqual(web_desktop.initial_background_color('light'), '#F3F6FA')
+
+    def test_boot_payload_contains_splash_strings_and_validates_appearance(self):
+        with patch.object(web_desktop.i18n, 'read_settings', return_value={'appearance': 'bogus'}), \
+                patch.object(web_desktop, '_windows_prefers_dark', return_value=True):
+            payload = web_desktop.boot_payload(version='0.3.4', fast_splash=True)
+        self.assertEqual(payload['appearance'], 'system')
+        self.assertEqual(payload['resolvedTheme'], 'dark')
+        self.assertEqual(payload['version'], '0.3.4')
+        self.assertTrue(payload['fastSplash'])
+        self.assertEqual(
+            set(payload['strings']),
+            {
+                'app.brand_name', 'app.tagline', 'app.splash_starting', 'app.startup_failed',
+                'web.retry', 'win.minimize', 'win.maximize', 'win.restore', 'btn.close',
+            },
+        )
+        self.assertTrue(all(payload['strings'].values()))
+
+    def test_window_drag_validates_hit_test_names(self):
+        bridge = web_desktop.Bridge(Mock())
+        with self.assertRaises(ValueError):
+            bridge.window_drag('bogus')
+        self.assertFalse(bridge.window_drag('caption'))
+
+    def test_management_snapshot_computes_row_usage_ratios(self):
+        import web_management
+        from types import SimpleNamespace
+
+        class FakeTree:
+            def __init__(self, rows):
+                self._rows = rows
+            def get_children(self):
+                return list(self._rows.keys())
+            def focus(self):
+                return ''
+            def item(self, iid):
+                return self._rows[iid]
+
+        rows = {
+            'g1': {'text': 'Big Game', 'values': ['Steam', 'D:\\', '100 GB', '2026-12-01', 'D:\\Big'], 'tags': []},
+            'g2': {'text': 'Half Game', 'values': ['Steam', 'D:\\', '50 GB', '2026-12-01', 'D:\\Half'], 'tags': []},
+            'g3': {'text': 'Empty Game', 'values': ['Steam', 'D:\\', '0 B', '2026-12-01', 'D:\\Empty'], 'tags': []},
+        }
+        page = SimpleNamespace(
+            busy=False,
+            events=SimpleNamespace(empty=lambda: True),
+            COLUMNS=[('name', 'Name'), ('platform', 'Platform'), ('drive', 'Drive'),
+                     ('size', 'Size'), ('mtime', 'Modified'), ('path', 'Path')],
+            tree=FakeTree(rows),
+            found={
+                'g1': SimpleNamespace(size=1000),
+                'g2': SimpleNamespace(size=500),
+                'g3': SimpleNamespace(size=0),
+            },
+            summary=SimpleNamespace(cget=lambda _: 'summary'),
+            status=SimpleNamespace(get=lambda: ''),
+            timer=SimpleNamespace(get=lambda: ''),
+            platform_filter=SimpleNamespace(get=lambda: 'All'),
+            _platform_options=[('all', 'All')],
+            drive_filter=SimpleNamespace(get=lambda: 'All'),
+            _drive_options=[('all', 'All')],
+            chart_mode=SimpleNamespace(get=lambda: 'Treemap'),
+            _chart_modes=[('treemap', 'Treemap')],
+            lookup_button=SimpleNamespace(instate=lambda _: False, cget=lambda _: 'Lookup'),
+        )
+        fake_app = SimpleNamespace(active_page='games', pages={'games': page})
+        snap = web_management.snapshot(fake_app)
+        ratios = {r['id']: r['ratio'] for r in snap['rows']}
+        self.assertAlmostEqual(ratios['g1'], 0.92, places=3)
+        self.assertAlmostEqual(ratios['g2'], 0.46, places=3)
+        self.assertEqual(ratios['g3'], 0)
+
+    def test_vue_translation_keys(self):
+        catalog = i18n._load_json('zh-tw')
+        src = Path(__file__).resolve().parents[1] / 'frontend' / 'src'
+        for path in (*src.glob('*.vue'), *src.glob('*.ts')):
+            for key in re.findall(r"\bt\('([\w.]+)'\s*[,)]", path.read_text(encoding='utf-8')):
+                self.assertIn(key, catalog, path.name)

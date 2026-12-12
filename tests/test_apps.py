@@ -182,3 +182,111 @@ class PrefetchTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def program(name, path='', publisher=''):
+    return apps.App(key=f'HKLM64\\{name}', name=name, publisher=publisher, version='', size=0, size_source='',
+                    installed=0, installed_source='', last_used=0, used_source='', path=str(path))
+
+
+class LeftoverTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.roaming = self.root / 'Roaming'
+        self.local = self.root / 'Local'
+        self.roaming.mkdir()
+        self.local.mkdir()
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def look(self, app, remaining=(), **options):
+        return apps.find_leftovers(app, list(remaining), threading.Event(), roots=[str(self.roaming), str(self.local)],
+                                   blocked=(set(), set()), **options)
+
+    def test_the_program_folder_and_folders_named_after_it_are_found(self):
+        folder = self.root / 'Program Files' / 'Notepad++'
+        fill(folder, 500)
+        fill(self.roaming / 'Notepad++', 100)
+        fill(self.local / 'Unrelated', 100)
+        found = self.look(program('Notepad++ (64-bit x64)', folder))
+        self.assertEqual([(Path(item.path).name, item.kind, item.size) for item in found],
+                         [('Notepad++', 'program', 500), ('Notepad++', 'data', 100)])
+
+    def test_nothing_is_offered_once_the_uninstaller_removed_everything(self):
+        self.assertEqual(self.look(program('Gone', self.root / 'Program Files' / 'Gone')), [])
+
+    def test_only_the_programs_own_folder_under_its_publisher_is_offered(self):
+        fill(self.roaming / 'Mozilla' / 'Firefox', 10)
+        fill(self.roaming / 'Mozilla' / 'Extensions', 10)
+        found = self.look(program('Mozilla Firefox (x64 zh-TW)', publisher='Mozilla'))
+        self.assertEqual([Path(item.path).relative_to(self.roaming) for item in found], [Path('Mozilla/Firefox')])
+
+    def test_folders_of_programs_still_installed_are_never_offered(self):
+        shared = self.root / 'HoYoPlay'
+        fill(shared / 'games' / 'Genshin', 10)
+        fill(self.roaming / 'HoYoPlay', 10)
+        launcher = program('HoYoPlay', shared)
+        game = program('Genshin Impact', shared / 'games' / 'Genshin')
+        self.assertEqual([item.kind for item in self.look(launcher, [game])], ['data'],
+                         'the launcher folder holding a game is kept; only its own settings are offered')
+        self.assertEqual(self.look(game, [launcher]), [], 'a folder inside another program is kept')
+        fill(self.root / 'Python312', 10)
+        fill(self.local / 'Python', 10)
+        python = program('Python 3.12.0 (64-bit)', self.root / 'Python312', 'Python Software Foundation')
+        other = program('Python 3.13.1 (64-bit)', self.root / 'Python313', 'Python Software Foundation')
+        self.assertEqual([item.kind for item in self.look(python, [other])], ['program'],
+                         'a data folder named after a program that is still installed is kept')
+
+    def test_generic_names_and_the_apps_own_folders_are_never_offered(self):
+        fill(self.local / 'Microsoft', 10)
+        fill(self.local / 'Temp', 10)
+        self.assertEqual(self.look(program('Microsoft', publisher='Microsoft Corporation')), [])
+        self.assertEqual(self.look(program('Temp')), [])
+        mine = self.local / 'Tool'
+        fill(mine, 10)
+        self.assertEqual(self.look(program('Tool'), own=[str(mine)]), [])
+
+    def test_a_folder_holding_the_program_folder_is_not_offered_as_settings(self):
+        folder = self.local / 'Python' / 'Python312'
+        fill(folder, 10)
+        found = self.look(program('Python 3.12.0 (64-bit)', folder))
+        self.assertEqual([(Path(item.path).name, item.kind) for item in found], [('Python312', 'program')])
+
+    def test_a_settings_folder_holding_programs_is_not_offered(self):
+        fill(self.local / 'Python' / 'pythoncore-3.14-64', 10)
+        (self.local / 'Python' / 'pythoncore-3.14-64' / 'python.exe').write_bytes(b'MZ')
+        fill(self.roaming / 'Python', 10)
+        found = self.look(program('Python 3.12.0 (64-bit)'))
+        self.assertEqual([Path(item.path).relative_to(self.root) for item in found], [Path('Roaming/Python')])
+
+    def test_a_link_is_never_offered(self):
+        import _winapi
+        target = self.root / 'Elsewhere'
+        fill(target, 10)
+        _winapi.CreateJunction(str(target), str(self.local / 'Linked'))
+        self.assertEqual(self.look(program('Linked')), [])
+        self.assertTrue((target / 'data.bin').is_file())
+
+    def test_names_ignore_versions_architecture_and_punctuation(self):
+        self.assertEqual(apps.name_key('Mozilla Firefox (x64 zh-TW) 128.0'), 'mozillafirefox')
+        self.assertEqual(apps.name_key('7-Zip 24.08 (x64)'), '7zip')
+        self.assertEqual(apps.name_key('Microsoft Office 16'), 'microsoftoffice16')
+        self.assertTrue(apps.meaningful('原神'))
+        self.assertFalse(apps.meaningful('ab'))
+        self.assertFalse(apps.meaningful('programs'))
+
+
+class InstalledNowTests(unittest.TestCase):
+    def test_hidden_components_protect_their_folders_too(self):
+        with tempfile.TemporaryDirectory() as temp:
+            shared = Path(temp) / 'Runtime'
+            shared.mkdir()
+            rows = [entry('Gone'), entry('Runtime', system=1, location=str(shared), uninstall='')]
+            with mock.patch.object(apps, 'blocked_folders', return_value=(set(), set())):
+                protected = apps.installed_now('HKLM64\\Gone', rows)
+                self.assertEqual([(item.name, item.path) for item in protected], [('Runtime', str(shared))])
+                gone = program('Gone', shared)
+                self.assertEqual(apps.find_leftovers(gone, protected, threading.Event(), roots=[],
+                                                     blocked=(set(), set())), [])

@@ -3,6 +3,7 @@
 
 import sys
 from pathlib import Path
+from PyInstaller.utils.hooks import collect_submodules
 
 ROOT = Path(SPECPATH)
 SCANNER_EXE = ROOT / 'native' / 'tarodisk-scanner' / 'target' / 'release' / 'tarodisk-scanner.exe'
@@ -18,8 +19,12 @@ a = Analysis(
         (str(Path(sys.base_prefix) / 'LICENSE.txt'), 'licenses/python'),
         (str(ROOT / 'assets'), 'assets'),
         (str(ROOT / 'locales'), 'locales'),
+        (str(ROOT / 'frontend' / 'dist'), 'frontend/dist'),
     ],
-    hiddenimports=[],
+    # pywebview loads its native backend and Python.NET bridge dynamically.
+    hiddenimports=collect_submodules('webview') + [
+        'clr', 'clr_loader', 'pythonnet',
+    ],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],

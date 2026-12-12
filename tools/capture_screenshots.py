@@ -1,7 +1,10 @@
-"""Generate anonymized, populated screenshots of TaroDisk for all 8 locales.
+"""Generate anonymized, populated screenshots of TaroDisk's window for all 8 locales.
 
-Captures 5 pages per locale (dashboard, quick-clean, projects, ai-models, games) with made-up demo data,
-using an isolated temporary LOCALAPPDATA so real user data and paths never appear.
+Opens the real app window (the Vue/WebView2 interface and its Tk controller process) once per locale and
+captures Dashboard, Quick Clean, Projects, AI Models, Games, Installed Apps and Activity log with made-up
+demo data, using an isolated temporary LOCALAPPDATA so real user data, drives and paths never appear.
+The controller runs in a spawned process that re-imports this file, so every demo patch below sits at
+module level and applies in both processes.
 
 Usage (from the repo root):
     py -3.12 tools/capture_screenshots.py [--out <folder>] [--locales zh-tw,en]
@@ -29,8 +32,12 @@ OUT_DIR = REPO.parent / 'luck' / 'src' / 'software' / 'tarodisk'
 DOCS_DIR = REPO / 'docs' / 'images'
 sys.path.insert(0, str(REPO))
 
-# Isolate LOCALAPPDATA before importing app/i18n/devpages.
-TMP_ROOT = Path(tempfile.mkdtemp(prefix='disk_inspector_shots_'))
+# Isolate LOCALAPPDATA before importing app/i18n/devpages. The spawned controller process inherits it.
+if os.environ.get('TARODISK_SHOTS_ROOT'):
+    TMP_ROOT = Path(os.environ['TARODISK_SHOTS_ROOT'])
+else:
+    TMP_ROOT = Path(tempfile.mkdtemp(prefix='disk_inspector_shots_'))
+    os.environ['TARODISK_SHOTS_ROOT'] = str(TMP_ROOT)
 os.environ['LOCALAPPDATA'] = str(TMP_ROOT)
 
 import aimodels
@@ -38,10 +45,13 @@ import cleaners
 import dashboard
 import devpages
 import apps
+import disk_health
 import games
+import history
 import i18n
 import projects
 import updates
+import windows
 import app as disk_app
 from i18n import t
 
@@ -53,11 +63,22 @@ def refuse_real_scan(*args, **kwargs):
     raise RuntimeError('screenshot run tried to read this PC; update the demo data to the current cache format')
 
 
-aimodels.find = games.find = apps.find = projects.find = cleaners.measure = refuse_real_scan
+aimodels.find = games.find = apps.find = apps.find_leftovers = projects.find = cleaners.measure = refuse_real_scan
+# Saved project folders that do not exist here fall back to this PC's own folders (and user name).
+projects.auto_roots = lambda drives: [r'D:\code', r'C:\Users\dev\source\repos']
+# Drive letters, volume names and drive health come from this PC otherwise.
+windows.drives = lambda: [('C:\\', True), ('D:\\', True)]
+windows.volume_label = lambda root: {'C:\\': 'Windows', 'D:\\': 'Data'}.get(root, '')
+disk_health.collect = lambda: [
+    {'number': 0, 'model': 'NVMe SSD 1TB', 'bus': 'NVMe', 'kind': 'ssd', 'status': 'healthy', 'roots': ['C:\\'],
+     'temperature': 41, 'hours': 6240, 'used': 7, 'writes': 38_400_000_000_000, 'errors': 0},
+    {'number': 1, 'model': 'NVMe SSD 2TB', 'bus': 'NVMe', 'kind': 'ssd', 'status': 'healthy', 'roots': ['D:\\'],
+     'temperature': 38, 'hours': 3110, 'used': 3, 'writes': 21_700_000_000_000, 'errors': 0},
+]
 
 GB = 1024 ** 3
 MB = 1024 ** 2
-NOW = time.mktime((2026, 11, 27, 14, 30, 0, 0, 0, -1))
+NOW = time.time() - 3 * 3600  # caches look recent
 DAY = 86400
 
 
@@ -199,32 +220,34 @@ def make_aimodels_cache():
 def make_games_cache():
     """Realistic anonymized GameLibrary cache across major PC launchers."""
     rows = [
-        games.Game('steam', 'Baldur\'s Gate 3', 'D:\\', int(146.4 * GB), NOW - 6 * DAY,
-                   r'D:\SteamLibrary\steamapps\common\Baldurs Gate 3', appid='1086940'),
-        games.Game('steam', 'Black Myth: Wukong', 'D:\\', int(128.6 * GB), NOW - 19 * DAY,
+        games.Game('steam', 'Call of Duty', 'D:\\', int(162.3 * GB), NOW - 2 * DAY,
+                   r'D:\SteamLibrary\steamapps\common\Call of Duty HQ', appid='1938090'),
+        games.Game('steam', 'Black Myth: Wukong', 'D:\\', int(128.6 * GB), NOW - 6 * DAY,
                    r'D:\SteamLibrary\steamapps\common\BlackMythWukong', appid='2358720'),
-        games.Game('hoyoplay', 'Genshin Impact', 'C:\\', int(104.2 * GB), NOW - 2 * DAY,
+        games.Game('xbox', 'Forza Horizon 5', 'D:\\', int(138.9 * GB), NOW - 31 * DAY,
+                   r'D:\XboxGames\Forza Horizon 5'),
+        games.Game('steam', 'Grand Theft Auto V', 'D:\\', int(110.4 * GB), NOW - 12 * DAY,
+                   r'D:\SteamLibrary\steamapps\common\Grand Theft Auto V', appid='271590'),
+        games.Game('hoyoplay', 'Genshin Impact', 'C:\\', int(104.2 * GB), NOW - 1 * DAY,
                    r'C:\Program Files\HoYoPlay\games\Genshin Impact game'),
+        games.Game('battlenet', 'Diablo IV', 'D:\\', int(94.8 * GB), NOW - 27 * DAY,
+                   r'D:\Games\Diablo IV'),
         games.Game('steam', 'Cyberpunk 2077', 'D:\\', int(89.5 * GB), NOW - 41 * DAY,
                    r'D:\SteamLibrary\steamapps\common\Cyberpunk 2077', appid='1091500'),
-        games.Game('epic', 'Alan Wake 2', 'D:\\', int(84.1 * GB), NOW - 58 * DAY,
-                   r'D:\Epic Games\AlanWake2'),
-        games.Game('hoyoplay', 'Honkai: Star Rail', 'C:\\', int(68.7 * GB), NOW - 5 * DAY,
+        games.Game('steam', 'Monster Hunter Wilds', 'D:\\', int(78.2 * GB), NOW - 4 * DAY,
+                   r'D:\SteamLibrary\steamapps\common\MonsterHunterWilds', appid='2246340'),
+        games.Game('hoyoplay', 'Honkai: Star Rail', 'C:\\', int(68.7 * GB), NOW - 3 * DAY,
                    r'C:\Program Files\HoYoPlay\games\Star Rail Games'),
         games.Game('steam', 'Elden Ring', 'D:\\', int(66.3 * GB), NOW - 74 * DAY,
                    r'D:\SteamLibrary\steamapps\common\ELDEN RING', appid='1245620'),
-        games.Game('xbox', 'Forza Horizon 5', 'D:\\', int(138.9 * GB), NOW - 31 * DAY,
-                   r'D:\XboxGames\Forza Horizon 5'),
-        games.Game('riot', 'VALORANT', 'C:\\', int(48.2 * GB), NOW - 3 * DAY,
+        games.Game('steam', 'Marvel Rivals', 'D:\\', int(62.1 * GB), NOW - 5 * DAY,
+                   r'D:\SteamLibrary\steamapps\common\MarvelRivals', appid='2767030'),
+        games.Game('riot', 'VALORANT', 'C:\\', int(48.2 * GB), NOW - 2 * DAY,
                    r'C:\Riot Games\VALORANT'),
-        games.Game('battlenet', 'Diablo IV', 'D:\\', int(94.8 * GB), NOW - 27 * DAY,
-                   r'D:\Games\Diablo IV'),
-        games.Game('steam', 'Wuthering Waves', 'D:\\', int(57.6 * GB), NOW - 9 * DAY,
-                   r'D:\SteamLibrary\steamapps\common\Wuthering Waves', appid='3513350'),
         games.Game('epic', 'Fortnite', 'C:\\', int(36.2 * GB), NOW - 1 * DAY,
                    r'C:\Program Files\Epic Games\Fortnite'),
-        games.Game('steam', 'Hollow Knight: Silksong', 'D:\\', int(7.6 * GB), NOW - 15 * DAY,
-                   r'D:\SteamLibrary\steamapps\common\Hollow Knight Silksong'),
+        games.Game('steam', 'Counter-Strike 2', 'D:\\', int(33.4 * GB), NOW - 1 * DAY,
+                   r'D:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive', appid='730'),
     ]
     return [g.to_json() for g in rows]
 
@@ -233,6 +256,45 @@ def make_cleanup_cache():
     return {'kind': 'quick', 'space_delta': {}, 'items': [
         {'target': key, 'status': 'completed', 'bytes': int(size * GB), 'errors': []}
         for key, size in (('npm', 2.9), ('pip', 3.1), ('user_temp', 1.4))]}
+
+
+def make_apps_cache():
+    rows = [
+        ('Visual Studio Community 2022', 'Microsoft Corporation', '17.12.3', 14.2, 210, 1, r'C:\Program Files\Microsoft Visual Studio\2022\Community'),
+        ('Adobe Premiere Pro 2025', 'Adobe Inc.', '25.1', 9.8, 160, 4, r'C:\Program Files\Adobe\Adobe Premiere Pro 2025'),
+        ('Unreal Engine 5.4', 'Epic Games, Inc.', '5.4.4', 48.6, 300, 95, r'D:\Epic Games\UE_5.4'),
+        ('Android Studio', 'Google LLC', '2024.2', 4.1, 180, 12, r'C:\Program Files\Android\Android Studio'),
+        ('DaVinci Resolve', 'Blackmagic Design', '19.1', 3.6, 120, 140, r'C:\Program Files\Blackmagic Design\DaVinci Resolve'),
+        ('Docker Desktop', 'Docker Inc.', '4.36.0', 2.9, 90, 2, r'C:\Program Files\Docker\Docker'),
+        ('Blender', 'Blender Foundation', '4.3.2', 1.4, 60, 33, r'C:\Program Files\Blender Foundation\Blender 4.3'),
+        ('OBS Studio', 'OBS Project', '31.0.0', 0.62, 75, 8, r'C:\Program Files\obs-studio'),
+        ('Microsoft Office', 'Microsoft Corporation', '16.0', 3.2, 400, 0, r'C:\Program Files\Microsoft Office'),
+        ('Zoom Workplace', 'Zoom Video Communications', '6.3.0', 0.48, 280, 210, r'C:\Users\dev\AppData\Roaming\Zoom'),
+        ('Steam', 'Valve Corporation', '2.10.91', 0.75, 500, 1, r'C:\Program Files (x86)\Steam'),
+    ]
+    found = []
+    for index, (name, publisher, version, size, installed, used, path) in enumerate(rows):
+        found.append(apps.App(f'HKLM64\\demo-{index}', name, publisher, version, int(size * GB), 'measured',
+                              NOW - installed * DAY, 'date', NOW - used * DAY, 'prefetch', path).to_json())
+    return found
+
+
+def write_history():
+    entries = [
+        history.from_report('quick', [{'target': key, 'status': 'completed', 'bytes': int(size * GB), 'errors': []}
+                                      for key, size in (('npm', 2.9), ('pip', 3.1), ('user_temp', 1.4))],
+                            {'C:\\': int(7.4 * GB)}, 18.4, when=NOW - 2 * DAY),
+        history.uninstall_entry('Zoom Workplace', '6.2.0', int(0.46 * GB), r'C:\Users\dev\AppData\Roaming\Zoom',
+                                when=NOW - 5 * DAY),
+        history.from_report('projects', [{'target': path, 'status': 'completed', 'bytes': int(size * GB), 'errors': []}
+                                         for path, size in ((r'D:\code\rust-media-indexer\target', 3.95),
+                                                            (r'D:\code\flutter-companion\build', 1.42))],
+                            {'D:\\': int(5.37 * GB)}, 6.1, when=NOW - 9 * DAY),
+        history.from_report('ai', [{'target': r'D:\AI\ComfyUI_backup\models\checkpoints\sd_xl_base_1.0.safetensors',
+                                    'status': 'completed', 'bytes': int(6.94 * GB), 'errors': []}],
+                            {'D:\\': int(6.94 * GB)}, 2.3, when=NOW - 16 * DAY),
+    ]
+    history._write(devpages.DATA, entries)
 
 
 def demo_dashboard():
@@ -255,6 +317,22 @@ def demo_dashboard():
     dashboard.Dashboard.load_trend = load_trend
 
 
+demo_dashboard()  # module level: the spawned controller process needs it as well
+
+SHOT_SIZE = (1542, 979)  # physical pixels; the website lays screenshots out at this size
+# (controller page, file name stem). Management pages get their first row selected so the detail panel shows.
+SHOTS = (
+    ('dashboard', 'dashboard'),
+    ('quick', 'quick-clean'),
+    ('projects', 'projects'),
+    ('ai', 'ai-models'),
+    ('games', 'games'),
+    ('apps', 'apps'),
+    ('history', 'history'),
+)
+SELECT_ROW = {'projects': 0, 'ai': 1, 'games': 0, 'apps': 0, 'history': 0}
+
+
 class BITMAPINFOHEADER(ct.Structure):
     _fields_ = [
         ('biSize', wt.DWORD), ('biWidth', wt.LONG), ('biHeight', wt.LONG),
@@ -268,142 +346,167 @@ class BITMAPINFO(ct.Structure):
     _fields_ = [('bmiHeader', BITMAPINFOHEADER), ('bmiColors', wt.DWORD * 3)]
 
 
-def capture_window(root, out_path: Path):
-    """Capture the full top-level Tk window using Win32 PrintWindow (PW_RENDERFULLCONTENT)."""
-    user32 = ct.windll.user32
-    gdi32 = ct.windll.gdi32
-    hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+def print_window(hwnd):
+    """The window's pixels via PrintWindow (PW_RENDERFULLCONTENT also renders WebView2's composition)."""
+    user32, gdi32 = ct.windll.user32, ct.windll.gdi32
     rect = wt.RECT()
     user32.GetWindowRect(hwnd, ct.byref(rect))
-    width = rect.right - rect.left
-    height = rect.bottom - rect.top
+    width, height = rect.right - rect.left, rect.bottom - rect.top
     hwnd_dc = user32.GetWindowDC(hwnd)
     mem_dc = gdi32.CreateCompatibleDC(hwnd_dc)
     bmp = gdi32.CreateCompatibleBitmap(hwnd_dc, width, height)
     old = gdi32.SelectObject(mem_dc, bmp)
-    PW_RENDERFULLCONTENT = 2
-    user32.PrintWindow(hwnd, mem_dc, PW_RENDERFULLCONTENT)
+    user32.PrintWindow(hwnd, mem_dc, 2)
     bmi = BITMAPINFO()
     bmi.bmiHeader.biSize = ct.sizeof(BITMAPINFOHEADER)
-    bmi.bmiHeader.biWidth = width
-    bmi.bmiHeader.biHeight = -height
-    bmi.bmiHeader.biPlanes = 1
-    bmi.bmiHeader.biBitCount = 32
-    bmi.bmiHeader.biCompression = 0
+    bmi.bmiHeader.biWidth, bmi.bmiHeader.biHeight = width, -height
+    bmi.bmiHeader.biPlanes, bmi.bmiHeader.biBitCount = 1, 32
     buf = ct.create_string_buffer(width * height * 4)
     gdi32.GetDIBits(mem_dc, bmp, 0, height, buf, ct.byref(bmi), 0)
     gdi32.SelectObject(mem_dc, old)
     gdi32.DeleteObject(bmp)
     gdi32.DeleteDC(mem_dc)
     user32.ReleaseDC(hwnd, hwnd_dc)
-    img = Image.frombuffer('RGB', (width, height), buf, 'raw', 'BGRX', 0, 1)
-    # Trim Windows 10/11 invisible drop-shadow border (7px left/right/bottom on DWM windows).
-    dwm = ct.windll.dwmapi
-    ext = wt.RECT()
-    DWMWA_EXTENDED_FRAME_BOUNDS = 9
-    if dwm.DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, ct.byref(ext), ct.sizeof(ext)) == 0:
-        left = max(0, ext.left - rect.left)
-        top = max(0, ext.top - rect.top)
-        right = min(width, ext.right - rect.left)
-        bottom = min(height, ext.bottom - rect.top)
-        if right - left > 100 and bottom - top > 100:
-            img = img.crop((left, top, right, bottom))
+    return Image.frombuffer('RGB', (width, height), buf, 'raw', 'BGRX', 0, 1), rect
+
+
+DESKTOP_PAD = (69, 60)  # the window sits on a made-up desktop, so dark captures stand apart from a dark page
+
+
+def desktop_backdrop(size):
+    """A soft purple-to-teal wallpaper in TaroDisk's colours: a gradient with two blurred light blobs."""
+    from PIL import ImageDraw, ImageFilter
+    small = Image.new('RGB', (2, 2))
+    small.putdata([(58, 36, 92), (34, 52, 96), (30, 70, 92), (24, 92, 96)])
+    base = small.resize(size, Image.BICUBIC)
+    glow = Image.new('RGB', size, (0, 0, 0))
+    draw = ImageDraw.Draw(glow)
+    w, h = size
+    draw.ellipse((int(-0.15 * w), int(-0.35 * h), int(0.55 * w), int(0.55 * h)), fill=(150, 96, 210))
+    draw.ellipse((int(0.55 * w), int(0.45 * h), int(1.25 * w), int(1.35 * h)), fill=(60, 170, 170))
+    glow = glow.filter(ImageFilter.GaussianBlur(w // 6))
+    return Image.blend(base, glow, 0.45)
+
+
+def on_desktop(window_img):
+    from PIL import ImageDraw, ImageFilter
+    pad_x, pad_y = DESKTOP_PAD
+    w, h = window_img.size
+    canvas = desktop_backdrop((w + 2 * pad_x, h + 2 * pad_y))
+    radius = 14
+    mask = Image.new('L', (w, h), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, w - 1, h - 1), radius, fill=255)
+    shadow = Image.new('L', canvas.size, 0)
+    ImageDraw.Draw(shadow).rounded_rectangle((pad_x, pad_y + 14, pad_x + w, pad_y + h + 14), radius, fill=150)
+    shadow = shadow.filter(ImageFilter.GaussianBlur(26))
+    canvas.paste(Image.new('RGB', canvas.size, (6, 4, 12)), (0, 0), shadow)
+    canvas.paste(window_img, (pad_x, pad_y), mask)
+    return canvas
+
+
+def capture_window(hwnd, out_path: Path):
+    img, rect = print_window(hwnd)
+    # A blank capture (all one colour) means PrintWindow missed the web content: grab the screen instead.
+    if len(img.resize((32, 20)).getcolors(1024) or ()) < 4:
+        from PIL import ImageGrab
+        img = ImageGrab.grab((rect.left, rect.top, rect.right, rect.bottom), all_screens=True)
+    img = on_desktop(img.convert('RGB'))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     img.save(out_path, format='PNG', optimize=True)
     return img.size
 
 
-def pump(root, seconds=0.35):
-    end = time.time() + seconds
-    while time.time() < end:
-        root.update()
-        time.sleep(0.02)
-
-
 def write_caches_for_locale(locale_code: str):
     i18n.init(locale_code)
-    devpages.DATA = TMP_ROOT / 'TaroKit' / 'DiskInspector'
-    devpages.SETTINGS = devpages.DATA / 'settings.json'
     devpages.DATA.mkdir(parents=True, exist_ok=True)
-    devpages.SETTINGS.write_text(json.dumps({'language': locale_code, 'stale_days': 30}, ensure_ascii=False), encoding='utf-8')
-    for name, payload in (('quick', make_quick_cache()), ('projects', make_projects_cache()), ('aimodels', make_aimodels_cache()), ('games', make_games_cache()), ('last-cleanup', make_cleanup_cache())):
-        (devpages.DATA / f'{name}.json').write_text(json.dumps({'time': NOW, 'data': payload}, ensure_ascii=False), encoding='utf-8')
+    (devpages.DATA / 'settings.json').write_text(json.dumps(
+        {'language': locale_code, 'stale_days': 30, 'appearance': 'dark', 'auto_update': False,
+         'project_roots': [r'D:\code', r'C:\Users\dev\source\repos']},
+        ensure_ascii=False), encoding='utf-8')
+    for name, payload in (('quick', make_quick_cache()), ('projects', make_projects_cache()),
+                          ('aimodels', make_aimodels_cache()), ('games', make_games_cache()),
+                          ('apps', make_apps_cache()), ('last-cleanup', make_cleanup_cache())):
+        (devpages.DATA / f'{name}.json').write_text(json.dumps({'time': NOW, 'data': payload}, ensure_ascii=False),
+                                                    encoding='utf-8')
+    write_history()
 
 
 def capture_locale(locale_code: str):
+    """Runs in its own process (pywebview starts once per process). Returns {stem: (width, height)}."""
+    import multiprocessing
+    import threading
+    import webview
+    import web_desktop
+
     write_caches_for_locale(locale_code)
-    import tkinter as tk
-    root = tk.Tk()
-    # Match crisp 1360x920 logical size -> ~1700x1150 at 125% scaling.
-    root.geometry('1540x940+20+10')
-    app = disk_app.App(root, devpages.DATA)
-    root.geometry('1540x940+20+10')
-    pump(root, 0.5)
+    assert str(devpages.DATA).startswith(str(TMP_ROOT)), devpages.DATA
+    payload = web_desktop.boot_payload(version=disk_app.VERSION, fast_splash=True)
+    html = web_desktop.inject_boot_html(i18n.resource_path('frontend', 'dist', 'index.html').read_text(encoding='utf-8'),
+                                        payload)
+    context = multiprocessing.get_context('spawn')
+    parent, child = context.Pipe()
+    process = context.Process(target=web_desktop._controller, args=(child, 'dashboard', None, False))
+    api = web_desktop.Bridge(parent)
+    window = webview.create_window(t('app.title'), html=html, js_api=api, width=1360, height=900,
+                                   frameless=True, easy_drag=False,
+                                   background_color=web_desktop.initial_background_color('dark'))
+    api._bind_window(window, lambda: True)
+    results, failure = {}, []
 
-    results = {}
-    # Dashboard (the start page)
-    app.show('dashboard')
-    pump(root, 0.8)
-    results['dashboard'] = capture_window(root, OUT_DIR / f'dashboard-{locale_code}.png')
+    def until(script, seconds=30):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            if window.evaluate_js(script):
+                return True
+            time.sleep(0.2)
+        return False
 
-    # 1. Quick Clean page
-    app.show('quick')
-    quick_page = app.pages['quick']
-    # Select a representative green item so bottom detail text is populated.
-    for iid, target in quick_page.items.items():
-        if target.key == 'uv':
-            quick_page.tree.selection_set(iid)
-            quick_page.tree.focus(iid)
-            quick_page.describe()
-            break
-    pump(root, 0.35)
-    results['quick'] = capture_window(root, OUT_DIR / f'quick-clean-{locale_code}.png')
+    def drive():
+        try:
+            if not until("!!document.querySelector('nav .selected') && !!document.querySelector('.home .driveGrid')", 60):
+                raise RuntimeError('the window never showed the dashboard')
+            hwnd = int(window.native.Handle.ToInt64())
+            user32 = ct.windll.user32
+            user32.SetWindowPos(hwnd, 0, 40, 40, *SHOT_SIZE, 0x0040)  # SWP_SHOWWINDOW
+            for mode, stem in SHOTS:
+                reply = api.request('navigate', {'mode': mode})
+                state = reply.get('state') or {}
+                rows = (state.get('data') or {}).get('rows') or []
+                if mode in SELECT_ROW and len(rows) > SELECT_ROW[mode]:
+                    api.request('management.select', {'mode': mode, 'value': rows[SELECT_ROW[mode]]['id']})
+                # Requests from here leave the window's own poll seeing "no change", so press the page's
+                # button in the window as well: an action always returns the full state, which Vue draws.
+                label = json.dumps(t('nav.' + mode))
+                window.evaluate_js(f"document.querySelector('aside button[aria-label={label}]').click()")
+                if mode == 'dashboard':
+                    until("!document.querySelector('.spin')", 15)
+                # Wait for the poll to render the page, then for animations and images to settle.
+                if not until(f"document.querySelector('header.top h1')?.textContent.trim() === {label}", 15):
+                    raise RuntimeError(f'the window did not open {mode}')
+                time.sleep(2.5)
+                user32.SetWindowPos(hwnd, -1, 0, 0, 0, 0, 0x0003 | 0x0040)  # topmost, no move/size
+                results[stem] = capture_window(hwnd, OUT_DIR / f'{stem}-{locale_code}.png')
+                user32.SetWindowPos(hwnd, -2, 0, 0, 0, 0, 0x0003)
+        except Exception as exc:
+            import traceback
+            failure.append(''.join(traceback.format_exception(exc)))
+        finally:
+            try:
+                api.request('close', {})
+            except (EOFError, OSError):
+                pass
+            process.join(30)
+            window.destroy()
 
-    # 2. Dev Project Artifacts page
-    app.show('projects')
-    proj_page = app.pages['projects']
-    proj_page.roots = [r'D:\code', r'C:\Users\dev\source\repos']
-    proj_page.show_roots()
-    first_proj = proj_page.tree.get_children()
-    if first_proj:
-        proj_page.tree.selection_set(first_proj[0])
-        proj_page.tree.focus(first_proj[0])
-    pump(root, 0.35)
-    results['projects'] = capture_window(root, OUT_DIR / f'projects-{locale_code}.png')
-
-    # 3. AI Models page
-    app.show('ai')
-    ai_page = app.pages['ai']
-    # Check duplicate models and select one duplicate so bottom detail highlights the duplicate!
-    for iid, model in ai_page.found.items():
-        if model.duplicate_of:
-            ai_page.checked.add(iid)
-            ai_page.render(iid)
-            ai_page.tree.selection_set(iid)
-            ai_page.tree.focus(iid)
-    ai_page.update_summary()
-    ai_page.describe()
-    pump(root, 0.35)
-    results['ai'] = capture_window(root, OUT_DIR / f'ai-models-{locale_code}.png')
-
-    # 4. Games Library page
-    app.show('games')
-    games_page = app.pages['games']
-    first_game = games_page.tree.get_children()
-    if first_game:
-        games_page.tree.selection_set(first_game[0])
-        games_page.tree.focus(first_game[0])
-        games_page.describe()
-    pump(root, 0.35)
-    results['games'] = capture_window(root, OUT_DIR / f'games-{locale_code}.png')
-
-    app.close()
-    try:
-        root.destroy()
-    except Exception:
-        pass
+    process.start()
+    child.close()
+    webview.start(drive, gui='edgechromium', private_mode=True, storage_path=str(TMP_ROOT / 'webview'))
+    parent.close()
+    if process.is_alive():
+        process.kill()
+    if failure:
+        raise RuntimeError(failure[0])
     return results
-
 
 # README images: (website file, docs/images file)
 DOCS_COPIES = (
@@ -417,6 +520,10 @@ DOCS_COPIES = (
     ('ai-models-en.png', 'ai-models-en.png'),
     ('games-zh-tw.png', 'games-zh-tw.png'),
     ('games-en.png', 'games-en.png'),
+    ('apps-zh-tw.png', 'apps-zh-tw.png'),
+    ('apps-en.png', 'apps-en.png'),
+    ('history-zh-tw.png', 'history-zh-tw.png'),
+    ('history-en.png', 'history-en.png'),
 )
 
 
@@ -425,13 +532,20 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--out', type=Path, default=OUT_DIR, help='folder for <page>-<locale>.png')
     parser.add_argument('--locales', default='', help='comma-separated locale codes (default: all 8)')
+    parser.add_argument('--one', default='', help=argparse.SUPPRESS)  # internal: capture one locale here
     args = parser.parse_args()
     OUT_DIR = args.out
+    if args.one:
+        try:
+            ct.windll.shcore.SetProcessDpiAwareness(2)
+        except Exception:
+            pass
+        print(f'{args.one}: {capture_locale(args.one)}', flush=True)
+        return
     try:
         ct.windll.shcore.SetProcessDpiAwareness(2)
     except Exception:
         pass
-    demo_dashboard()
     locales = [code for code, _ in i18n.SUPPORTED_LOCALES]
     if args.locales:
         wanted = [code.strip() for code in args.locales.split(',') if code.strip()]
@@ -439,9 +553,12 @@ def main():
         if unknown:
             parser.error(f'unknown locale(s): {", ".join(unknown)}')
         locales = wanted
+    import subprocess
     for code in locales:
-        res = capture_locale(code)
-        print(f'{code}: {res}', flush=True)
+        # A fresh process per locale: pywebview can start only once, and caches must not leak between locales.
+        done = subprocess.run([sys.executable, '-u', __file__, '--one', code, '--out', str(OUT_DIR)])
+        if done.returncode:
+            raise SystemExit(f'{code}: screenshot run failed ({done.returncode})')
     for source, target in DOCS_COPIES:
         if (OUT_DIR / source).is_file():
             shutil.copyfile(OUT_DIR / source, DOCS_DIR / target)
