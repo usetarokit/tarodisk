@@ -14,7 +14,7 @@ import engine
 import i18n
 import modelmap
 import windows
-from devpages import (BG, INK, LEVELS, OFF, ON, CleanupReport, Page, cache_partial, chip, confirm, load_cache, pretty,
+from devpages import (BG, INK, LEVELS, OFF, ON, CleanupReport, Page, ask, cache_partial, chip, load_cache, pretty,
                       save_cache, show_cleanup_report, stamp, ui_font)
 from i18n import t
 
@@ -383,7 +383,7 @@ class AiModels(Page):
             else:
                 windows.reveal(model.path)
         except OSError as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def delete(self):
         chosen = [(iid, self.found[iid]) for iid in self.checked if iid in self.found]
@@ -395,10 +395,14 @@ class AiModels(Page):
             action = t('cleanup.permanent' if model.remove == 'ollama' else 'cleanup.to_recycle')
             estimate = t('cleanup.estimated_size', size=pretty(model.size))
             lines.append(f'{model.source} · {model.name} · {estimate} · {action}\n    {model.path}')
-        warning = t('ai.confirm_warning')
-        if not confirm(self.root, self.px, t('ai.confirm_title'),
-                       t('ai.confirm_heading', count=len(chosen), size=pretty(total)),
-                       lines, warning, t('ai.confirm_action')):
+        ask(self.root, self.px, t('ai.confirm_title'),
+            t('ai.confirm_heading', count=len(chosen), size=pretty(total)),
+            lines, t('ai.confirm_warning'), t('ai.confirm_action'), lambda: self.start_delete(chosen))
+
+    def start_delete(self, chosen):
+        # The answer can come later: drop anything a new search replaced meanwhile.
+        chosen = [(iid, model) for iid, model in chosen if self.found.get(iid) is model]
+        if not chosen or self.app.closing or not self.frame.winfo_exists() or self.cleanup_blocked():
             return
         hwnd = int(self.root.wm_frame(), 0)
         inventory = self.found.copy()

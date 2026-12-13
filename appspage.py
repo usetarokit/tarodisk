@@ -326,7 +326,7 @@ class InstalledApps(Page):
                 raise NotADirectoryError(item.path)
             os.startfile(item.path, 'explore')
         except OSError as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def open_settings(self):
         item = self.selected()
@@ -334,7 +334,7 @@ class InstalledApps(Page):
             os.startfile('ms-settings:appsfeatures')
             self.status.set(t('apps.settings_status', name=item.name if item else ''))
         except OSError as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def uninstall(self):
         item = self.selected()
@@ -342,22 +342,23 @@ class InstalledApps(Page):
             return
         command = apps.uninstall_command(item.key)
         if not command:
-            messagebox.showinfo(t('apps.gone_title'), t('apps.gone_msg', name=item.name), parent=self.root)
+            devpages.inform(self.root, t('apps.gone_title'), t('apps.gone_msg', name=item.name))
             self.forget(item.key)
             return
-        if not messagebox.askyesno(
-                t('apps.uninstall_title'),
-                t('apps.uninstall_msg', name=item.name, size=size_text(item), command=command),
-                parent=self.root):
+        devpages.ask_yes(self.root, t('apps.uninstall_title'),
+                         t('apps.uninstall_msg', name=item.name, size=size_text(item), command=command),
+                         t('apps.uninstall_title'), lambda: self.run_uninstaller(item, command))
+
+    def run_uninstaller(self, item, command):
+        if not self.frame.winfo_exists() or item.key in self.watching:
             return
         outcome = apps.launch(command, self.root.winfo_id())
         if outcome == 'cancelled':
             self.status.set(t('apps.uninstall_cancelled', name=item.name))
             return
         if outcome is not None:
-            if messagebox.askyesno(t('apps.uninstall_failed_title'),
-                                   t('apps.uninstall_failed_msg', name=item.name), parent=self.root):
-                self.open_settings()
+            devpages.ask_yes(self.root, t('apps.uninstall_failed_title'),
+                             t('apps.uninstall_failed_msg', name=item.name), t('apps.btn_settings'), self.open_settings)
             return
         self.status.set(t('apps.uninstall_started', name=item.name))
         self.watching[item.key] = (item, time.monotonic() + WATCH_FOR_S)
@@ -428,9 +429,30 @@ class InstalledApps(Page):
             return
         self.status.set(t('apps.leftovers_found', name=item.name, count=len(found),
                           size=pretty(sum(entry.size for entry in found))))
+        if devpages.web_dialogs is not None:
+            def open_folder(_dialog, index):
+                if type(index) is int and 0 <= index < len(found):
+                    self.open_leftover(found[index].path)
+
+            devpages.web_dialogs.choose(
+                t('apps.leftovers_title'), t('apps.leftovers_heading', name=item.name), t('apps.leftovers_note'),
+                [dict(text=entry.path, detail=t(f'apps.leftovers_kind_{entry.kind}'), size=entry.size,
+                      checked=entry.kind == 'program') for entry in found],
+                'apps.leftovers_recycle', t('apps.leftovers_keep'),
+                lambda picked: self.recycle_leftovers(item, [found[index] for index in picked]),
+                extras={'open': open_folder})
+            return
         chosen = self.choose_leftovers(item, found)
         if chosen:
             self.recycle_leftovers(item, chosen)
+
+    def open_leftover(self, path):
+        try:
+            if not os.path.isdir(path):
+                raise NotADirectoryError(path)
+            os.startfile(path, 'explore')
+        except OSError as error:
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def choose_leftovers(self, item, found):
         """A list of folders with ticks: the program folder ticked, data folders not. Returns the ticked ones."""
@@ -500,7 +522,7 @@ class InstalledApps(Page):
                         raise NotADirectoryError(entry.path)
                     os.startfile(entry.path, 'explore')
                 except OSError as error:
-                    messagebox.showerror(t('dialog.cannot_open'), str(error), parent=dialog)
+                    devpages.inform(dialog, t('dialog.cannot_open'), str(error), error=True)
 
         tree.bind('<Button-1>', lambda event: toggle(tree.identify_row(event.y))
                   if tree.identify_region(event.x, event.y) in ('tree', 'cell') else None)

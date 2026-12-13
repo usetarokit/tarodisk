@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import app
+import devpages
 import i18n
 import web_desktop
 import web_explorer
@@ -20,6 +21,142 @@ class DesktopBridgeTests(unittest.TestCase):
         self.app.busy_anywhere.return_value = False
         self.control = web_desktop.Controller(self.app, app)
         self.control.snapshot = Mock(return_value={'mode': 'dashboard'})
+        devpages.web_dialogs = self.control.dialogs  # as _controller() does
+        self.addCleanup(setattr, devpages, 'web_dialogs', None)
+
+    def test_cleanup_questions_open_in_the_web_window_not_behind_it(self):
+        # A Tk window opened from the invisible root hid behind the app and froze it.
+        accepted = Mock()
+        with patch.object(devpages, 'confirm', side_effect=AssertionError('Tk dialog opened')):
+            devpages.ask(None, None, 'Title', 'Delete 2', ['a', 'b'], 'Careful', 'Delete', accepted)
+        dialog = self.control.dialogs.current()
+        self.assertEqual((dialog['kind'], dialog['lines'], dialog['action']), ('confirm', ['a', 'b'], 'Delete'))
+        accepted.assert_not_called()
+        self.control.request('dialog.answer', {'id': dialog['id'] + 1, 'ok': True})  # a stale answer
+        self.control.request('dialog.answer', {'id': dialog['id'], 'ok': 'yes'})  # not a bool
+        accepted.assert_not_called()
+        self.control.request('dialog.answer', {'id': dialog['id'], 'ok': True})
+        accepted.assert_called_once_with()
+        self.assertIsNone(self.control.dialogs.current())
+
+        declined = Mock()
+        devpages.ask(None, None, 'Title', 'Delete', [], '', 'Delete', declined)
+        self.control.request('dialog.answer', {'id': self.control.dialogs.current()['id'], 'ok': False})
+        declined.assert_not_called()
+
+    def test_cleanup_report_and_notices_queue_in_order(self):
+        cleanup = Mock()
+        cleanup.space_summary.return_value = 'C:\\ +3 GB'
+        with patch.object(devpages.tk, 'Toplevel', side_effect=AssertionError('Tk dialog opened')):
+            devpages.show_cleanup_report(None, None, 'Freed 3 GB', cleanup, ['1 GB  a'], ['b failed'])
+        report = self.control.dialogs.current()
+        self.assertEqual(report['kind'], 'report')
+        self.assertEqual(report['summary'], 'C:\\ +3 GB')
+        self.assertEqual(report['lines'], ['1 GB  a', '', i18n.t('quick.report_examples'), 'b failed'])
+        self.assertTrue(report['notDone'])
+        devpages.inform(None, 'Busy', 'Wait', error=True)  # the newest dialog is on top
+        notice = self.control.dialogs.current()
+        self.assertEqual(notice['kind'], 'error')
+        self.control.request('dialog.answer', {'id': notice['id'], 'ok': False})
+        self.assertEqual(self.control.dialogs.current()['id'], report['id'])
+
+    def test_yes_no_questions_and_notices_use_the_web_window(self):
+        accepted = Mock()
+        with patch.object(devpages.messagebox, 'askyesno', side_effect=AssertionError('Tk dialog opened')), \
+                patch.object(devpages.messagebox, 'showinfo', side_effect=AssertionError('Tk dialog opened')):
+            devpages.ask_yes(None, 'Clear', 'Delete 3 entries?', 'Clear log', accepted)
+            question = self.control.dialogs.current()
+            devpages.inform(None, 'Busy', 'Wait')
+        self.assertEqual((question['kind'], question['body'], question['action']),
+                         ('confirm', 'Delete 3 entries?', 'Clear log'))
+        notice = self.control.dialogs.current()
+        self.assertEqual(notice['body'], 'Wait')
+        self.control.request('dialog.answer', {'id': notice['id'], 'ok': False})
+        self.control.request('dialog.answer', {'id': question['id'], 'ok': True})
+        accepted.assert_called_once_with()
+        self.assertIsNone(self.control.dialogs.current())
+
+    def test_without_the_web_window_the_tk_dialogs_still_ask(self):
+        devpages.web_dialogs = None
+        accepted = Mock()
+        with patch.object(devpages.messagebox, 'askyesno', return_value=False):
+            devpages.ask_yes(None, 'T', 'M', 'Go', accepted)
+        accepted.assert_not_called()
+        with patch.object(devpages, 'confirm', return_value=True):
+            devpages.ask(None, None, 'T', 'H', [], '', 'Go', accepted)
+        accepted.assert_called_once_with()
+
+    def test_a_running_cleanup_is_shown_on_every_page(self):
+        page = Mock(busy=True, cleanup_running=True)
+        page.status.get.return_value = 'Deleting 1/2'
+        page.timer.get.return_value = '0:03'
+        self.app.pages = {'projects': page}
+        self.app.cleanup_active = False
+        self.assertIsNone(self.control.cleaning())
+        self.app.cleanup_active = True
+        self.assertEqual(self.control.cleaning(), 'Deleting 1/2 · 0:03')
+        page.busy = False
+        self.app.status.get.return_value = 'Moving 3/9'
+        self.assertEqual(self.control.cleaning(), 'Moving 3/9')
+
+    def test_tick_list_answers_only_valid_rows(self):
+        picked = Mock()
+        opened = Mock()
+        items = [dict(text=f'C:\\old{n}', detail='', size=n, checked=n == 0) for n in range(3)]
+        self.control.dialogs.choose('T', 'H', 'note', items, 'apps.leftovers_recycle', 'Keep', picked,
+                                    extras={'open': opened})
+        dialog = self.control.dialogs.current()
+        self.control.request('dialog.extra', {'id': dialog['id'], 'key': 'open', 'value': 2})
+        opened.assert_called_once()
+        self.assertEqual(opened.call_args.args[1], 2)
+        for bad in ([3], [0, 0], ['1'], None, [True]):
+            self.control.request('dialog.answer', {'id': dialog['id'], 'ok': True, 'value': bad})
+        picked.assert_not_called()
+        self.assertIsNotNone(self.control.dialogs.current())
+        self.control.request('dialog.answer', {'id': dialog['id'], 'ok': True, 'value': [2, 0]})
+        picked.assert_called_once_with([0, 2])
+        self.assertIsNone(self.control.dialogs.current())
+
+    def test_third_answer_and_cancel_callbacks(self):
+        chosen = []
+        self.control.dialogs.question('T', 'M', 'Wait', lambda: chosen.append('wait'),
+                                      on_no=lambda: chosen.append('cancel'), alt=('Stop', lambda: chosen.append('stop')))
+        self.assertEqual(self.control.dialogs.current()['alt'], 'Stop')
+        self.control.request('dialog.answer', {'id': self.control.dialogs.current()['id'], 'ok': True, 'value': 'alt'})
+        self.control.dialogs.question('T', 'M', 'Wait', lambda: chosen.append('wait'), on_no=lambda: chosen.append('cancel'))
+        self.control.request('dialog.answer', {'id': self.control.dialogs.current()['id'], 'ok': False})
+        self.assertEqual(chosen, ['stop', 'cancel'])
+
+    def test_folder_lists_change_in_place_and_stay_open_until_valid(self):
+        groups = [dict(key='models', title='', subtitle='', paths=['C:\\m'])]
+        started = []
+
+        def remove(dialog, value):
+            del dialog['groups'][0]['paths'][value]
+
+        def run(dialog):
+            if not dialog['groups'][0]['paths']:
+                return False
+            started.append(list(dialog['groups'][0]['paths']))
+
+        self.control.dialogs.folders('T', groups, [], 'Go', run, {'remove': remove})
+        before = self.control.dialogs.current()
+        self.control.request('dialog.extra', {'id': before['id'], 'key': 'remove', 'value': 0})
+        after = self.control.dialogs.current()
+        self.assertEqual((before['groups'][0]['paths'], after['groups'][0]['paths']), (['C:\\m'], []))
+        self.control.request('dialog.answer', {'id': after['id'], 'ok': True})
+        self.assertEqual(started, [])
+        self.assertIsNotNone(self.control.dialogs.current())
+        self.control.request('dialog.extra', {'id': after['id'], 'key': 'nope'})
+        self.control.request('dialog.answer', {'id': after['id'], 'ok': False})
+        self.assertIsNone(self.control.dialogs.current())
+
+    def test_long_dialog_lists_are_cut(self):
+        devpages.ask(None, None, 'T', 'H', [str(n) for n in range(1000)], '', 'Go', Mock())
+        lines = self.control.dialogs.current()['lines']
+        self.assertEqual(len(lines), web_desktop.WebDialogs.LINES + 1)
+        self.assertEqual(lines[-1], i18n.t('web.dialog_more_lines', count=1000 - web_desktop.WebDialogs.LINES))
+        json.dumps(self.control.dialogs.current(), allow_nan=False)
 
     def test_catalog_and_deduplication(self):
         response = self.control.request('bootstrap', {})
@@ -191,6 +328,29 @@ class DesktopBridgeTests(unittest.TestCase):
             },
         )
         self.assertTrue(all(payload['strings'].values()))
+
+    def test_close_button_hides_to_tray_unless_the_setting_is_off(self):
+        window = Mock()
+        on_close = Mock(return_value=True)
+        bridge = web_desktop.Bridge(Mock())
+        bridge._bind_window(window, on_close)
+        tray = web_desktop.TrayMinimizer(window, bridge, 'icon.ico')
+        tray._on_ui_thread = Mock()  # no WinForms in tests
+        bridge._hide_on_close = tray.on_close_button
+        with patch.object(web_desktop.i18n, 'read_settings', return_value={'to_tray': False}):
+            self.assertTrue(bridge.window_close())
+        on_close.assert_called_once()
+        window.destroy.assert_called_once()
+        on_close.reset_mock(); window.destroy.reset_mock()
+        with patch.object(web_desktop.i18n, 'read_settings', return_value={}):  # on by default
+            self.assertFalse(bridge.window_close())
+            tray._on_ui_thread.assert_called_once()
+            on_close.assert_not_called()
+            window.destroy.assert_not_called()
+            # The tray icon's Exit always quits, whatever the setting says.
+            self.assertTrue(bridge._quit())
+        on_close.assert_called_once()
+        window.destroy.assert_called_once()
 
     def test_window_drag_validates_hit_test_names(self):
         bridge = web_desktop.Bridge(Mock())

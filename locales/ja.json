@@ -1,11 +1,11 @@
 {
   "web.alwaysAdmin": "常に管理者として実行",
   "web.adminHint": "次回起動時に Windows が許可を求めます。キャンセルすると通常の権限で開きます。",
-  "web.minimizeToTray": "最小化したら通知領域に格納",
-  "web.minimizeToTrayHint": "最小化するとタスクバーから消え、右下のアイコンをクリックすると開きます。ウィンドウを閉じると終了します。",
+  "web.toTray": "最小化または × で通知領域へ格納",
+  "web.toTrayHint": "タスクバーに表示せず、スキャンや処理は続きます。アイコンをクリックすると開き、終了するには右クリックして「終了」を選びます。",
   "tray.open": "開く",
   "tray.exit": "終了",
-  "tray.still_running": "TaroDisk は通知領域にあります。アイコンをクリックすると開きます。",
+  "tray.still_running": "TaroDisk はバックグラウンドで動作中です。終了するにはアイコンを右クリックして「終了」を選びます。",
   "web.quickStart": "削除できるキャッシュを計算中",
   "web.refreshKinds": "キャッシュ、プロジェクト、AI、ゲームを更新",
   "web.library": "アプリとモデル",
@@ -1371,5 +1371,10 @@
   "manage.preview_truncated": "（大きい順に最大 {shown} 件を表示）",
   "manage.preview_empty": "プレビュー対象のファイルはありません。",
   "settings.ai_provider": "「AI に聞く」既定サービス（変更すると自動保存）",
-  "askai.choose_provider": "AI サービスを選択"
+  "askai.choose_provider": "AI サービスを選択",
+  "web.dialog_more_lines": "…ほか {count:,} 行",
+  "web.close_prompt": "クリーンアップを実行中です。完了してから閉じるか、次の安全な停止点で止めてから閉じます。結果はアプリのフォルダーの last-cleanup.json に記録されます。",
+  "web.close_wait": "完了後に閉じる",
+  "web.close_stop": "止めて閉じる",
+  "web.view_partial": "途中までの結果を見る"
 }

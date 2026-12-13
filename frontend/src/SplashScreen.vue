@@ -129,18 +129,6 @@ function startDrag(event: MouseEvent) {
   box-shadow: 0 26px 72px #02081066, 0 4px 18px #02081040;
 }
 
-.splash-card::before {
-  content: "";
-  position: absolute;
-  inset: 0 0 auto;
-  height: 3px;
-  background: linear-gradient(90deg, var(--accent), var(--teal));
-}
-
-.splash-card.failed::before {
-  background: linear-gradient(90deg, var(--danger), var(--warm));
-}
-
 .splash-emblem {
   position: relative;
   width: 112px;

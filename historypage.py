@@ -130,9 +130,10 @@ class ActivityLog(Page):
     def clear(self):
         if not self.entries:
             return
-        if not messagebox.askyesno(t('history.clear_title'), t('history.clear_msg', count=len(self.entries)),
-                                   icon='warning', parent=self.root):
-            return
+        devpages.ask_yes(self.root, t('history.clear_title'), t('history.clear_msg', count=len(self.entries)),
+                         t('history.btn_clear'), self.clear_now)
+
+    def clear_now(self):
         if not history.clear(devpages.DATA):
-            messagebox.showerror(t('history.clear_title'), t('history.clear_failed'), parent=self.root)
+            devpages.inform(self.root, t('history.clear_title'), t('history.clear_failed'), error=True)
         self.reload()

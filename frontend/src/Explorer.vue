@@ -69,7 +69,10 @@ const query = ref('')
 const threshold = ref('')
 const target = ref('')
 const volume = ref('')
+// Ticks and the clicked row are separate: clicking a row only moves the focus, so a stray
+// click never clears the ticks. Actions use the ticked rows, or the clicked row when none.
 const selected = ref<string[]>([])
+const focusId = ref('')
 const detailText = ref('')
 const askNotice = ref('')
 let askNoticeTimer = 0
@@ -88,8 +91,10 @@ const metrics = computed<{ value: string; ratio: number }[]>(() => props.data?.m
 const trail = computed<{ label: string; id: string | null }[]>(() => props.data?.trail ?? [])
 const rows = computed<Row[]>(() => props.data?.rows ?? [])
 const maxRowValue = computed(() => Math.max(0, ...rows.value.map(row => row.value || 0)))
-const activeRows = computed(() => rows.value.filter(row => selected.value.includes(row.id)))
-const active = computed(() => activeRows.value.length === 1 ? activeRows.value[0] : undefined)
+const tickedRows = computed(() => rows.value.filter(row => selected.value.includes(row.id)))
+const focusRow = computed(() => rows.value.find(row => row.id === focusId.value))
+const activeRows = computed(() => tickedRows.value.length ? tickedRows.value : focusRow.value ? [focusRow.value] : [])
+const active = computed(() => focusRow.value ?? (tickedRows.value.length === 1 ? tickedRows.value[0] : undefined))
 const chart = computed(() => props.data?.chart)
 const chartItems = computed<Tile[]>(() => chart.value?.items ?? [])
 const chartMax = computed(() => Math.max(1, ...chartItems.value.map(item => Math.abs(item.delta ?? item.value ?? 0))))
@@ -106,7 +111,7 @@ const maps = computed(() => {
     : []
 })
 const detailCard = computed(() => {
-  if (activeRows.value.length > 1) {
+  if (!focusRow.value && tickedRows.value.length > 1) {
     return {
       tone: 'info',
       badge: '',
@@ -138,7 +143,7 @@ const detailCard = computed(() => {
 })
 
 watch(() => props.data?.scope, value => { if (value != null) scope.value = value }, { immediate: true })
-watch(selected, () => {
+watch([selected, focusId], () => {
   askNotice.value = ''
 })
 watch([mode, () => props.data?.query], ([, value]) => { query.value = value ?? '' }, { immediate: true })
@@ -147,13 +152,14 @@ watch(() => props.data?.planVolume, value => { volume.value = value ?? '' }, { i
 watch(() => props.data?.target, value => { target.value = value ?? '' }, { immediate: true })
 watch([mode, () => props.data?.page, () => props.data?.tableKey?.[0]], () => {
   selected.value = []
+  focusId.value = ''
   detailText.value = ''
   if (tableScroll.value) tableScroll.value.scrollTop = 0
 })
 watch(() => props.data?.revision, () => { context.value = undefined })
 watch(() => props.data?.focusedRow, id => {
   if (!id) return
-  selected.value = [id]
+  focusId.value = id
   detailText.value = ''
   requestAnimationFrame(() => {
     const scroll = tableScroll.value
@@ -206,19 +212,23 @@ async function scrollDetailIntoView() {
   ;(detailEl.value ?? footerEl.value)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
 }
 
-async function selectRow(row: Row, extend = false, toggle = false) {
-  if (extend && props.data?.supportsMulti) {
-    selected.value = selected.value.includes(row.id)
-      ? selected.value.filter(id => id !== row.id)
-      : [...selected.value, row.id]
-  } else {
-    selected.value = toggle && selected.value.includes(row.id) ? [] : [row.id]
-  }
+function tickRow(row: Row) {
+  if (!props.data?.supportsMulti) return
+  selected.value = selected.value.includes(row.id)
+    ? selected.value.filter(id => id !== row.id)
+    : [...selected.value, row.id]
+}
+
+// A click focuses the row; Ctrl/Shift+click or the checkbox ticks it.
+async function selectRow(row: Row, tick = false) {
+  if (tick && props.data?.supportsMulti) tickRow(row)
+  if (focusId.value === row.id && !tick) return
+  focusId.value = row.id
   detailText.value = ''
-  if (selected.value.length) void scrollDetailIntoView()
-  if (selected.value.length === 1 && row.memory) {
+  void scrollDetailIntoView()
+  if (row.memory) {
     const result = await invoke('memoryInfo', { ids: [row.id] })
-    if (selected.value[0] === row.id) {
+    if (focusId.value === row.id) {
       detailText.value = result?.detail ?? ''
       if (detailText.value) void scrollDetailIntoView()
     }
@@ -230,7 +240,7 @@ function selectAll() {
   detailText.value = ''
 }
 
-function rowAction(action: string, ids = selected.value) {
+function rowAction(action: string, ids = activeRows.value.map(row => row.id)) {
   return invoke(action, { ids })
 }
 
@@ -509,14 +519,14 @@ function rowStyle(row: Row) {
           </thead>
           <tbody>
             <tr v-for="row in rows" :key="row.id" :data-row="row.id"
-              :class="{ selected: selected.includes(row.id), 'has-fill': rowFill(row) > 0 }"
+              :class="{ selected: selected.includes(row.id), focused: focusId === row.id, 'has-fill': rowFill(row) > 0 }"
               :style="rowStyle(row)"
               tabindex="0" @click="selectRow(row, $event.shiftKey || $event.ctrlKey || $event.metaKey)"
               @dblclick="rowAction('activate', [row.id])" @keydown.enter.self="rowAction('activate', [row.id])"
-              @keydown.space.self.prevent="selectRow(row, $event.shiftKey || $event.ctrlKey || $event.metaKey, true)">
+              @keydown.space.self.prevent="tickRow(row)">
               <td v-if="mode === 'models' || data.supportsMulti" class="selection-col">
                 <input v-if="data.supportsMulti" type="checkbox" :checked="selected.includes(row.id)"
-                  :aria-label="row.display.name?.toString() || row.path" @click.stop @change="selectRow(row, true)">
+                  :aria-label="row.display.name?.toString() || row.path" @click.stop @change="tickRow(row)">
                 <input v-else-if="row.tickable" type="checkbox" :checked="row.ticked" :disabled="working"
                   :aria-label="row.display.name?.toString() || row.path" @click.stop
                   @change="rowAction('modelTick', [row.id])">
@@ -534,6 +544,11 @@ function rowStyle(row: Row) {
                   :data-tip="row.path" @click.stop="rowAction('activate', [row.id])">
                   <component :is="row.display.disk_total == null ? Folder : HardDrive" :size="17" /> {{ row.display.path }}
                 </button>
+                <span v-else-if="column.key === 'path' && row.reveal" class="cell-text path-cell">
+                  <button class="open-folder" :aria-label="t('btn.reveal_explorer')" :data-tip="t('btn.reveal_explorer')"
+                    @click.stop="rowAction('open', [row.id])" @dblclick.stop><FolderOpen :size="15" /></button>
+                  <span :data-tip="String(row.display[column.key] ?? '')">{{ row.display[column.key] }}</span>
+                </span>
                 <span v-else class="cell-text" :class="{ filename: column.key === 'name' }"
                   :data-tip="String(row.display[column.key] ?? '')">
                   <File v-if="column.key === 'name'" :size="15" />{{ row.display[column.key] }}
@@ -550,15 +565,16 @@ function rowStyle(row: Row) {
 
       <footer ref="footerEl" class="results-footer">
         <div class="flow row-actions">
-          <button v-if="active?.reveal" class="btn mini" @click="rowAction('open')">
+          <span v-if="tickedRows.length" class="ticked-count">{{ t('detail.multi_selected', { count: tickedRows.length, size: pretty(tickedRows.reduce((total, row) => total + row.value, 0)) }) }}</span>
+          <button v-if="active?.reveal" class="btn mini" @click="rowAction('open', [active.id])">
             <FolderOpen :size="15" /> {{ t('btn.reveal_explorer') }}
           </button>
           <button v-if="activeRows.length && activeRows.every(row => row.recycle)" class="btn mini recycle"
             :disabled="working" @click="rowAction('previewRecycle')"><Trash2 :size="15" /> {{ t('btn.preview_recycle') }}</button>
-          <button v-if="active?.keep" class="btn mini" @click="rowAction('keep')">{{ t('btn.view_keep_copy') }}</button>
+          <button v-if="active?.keep" class="btn mini" @click="rowAction('keep', [active.id])">{{ t('btn.view_keep_copy') }}</button>
           <AskAiButton v-if="active?.reveal && active?.path" @ask="askAi" />
           <button v-if="active?.memory && active.display.name?.toString().toLowerCase() === 'pagefile.sys'" class="btn mini"
-            @click="rowAction('virtualMemory')">{{ t('btn.virtual_memory') }}</button>
+            @click="rowAction('virtualMemory', [active.id])">{{ t('btn.virtual_memory') }}</button>
           <button v-if="mode === 'models' && active" class="btn mini" @click="references?.showModal()">{{ t('btn.view_references') }}</button>
           <template v-if="mode === 'models'">
             <button class="btn mini" :disabled="working" @click="invoke('modelSelectUnused')">{{ t('comfy.clean.select_unused') }}</button>
@@ -742,6 +758,13 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
 .table-scroll tr:nth-child(even):not(.has-fill) td { background: color-mix(in srgb, var(--muted) 3%, transparent); }
 .table-scroll tr:hover td, .table-scroll tr:focus-visible td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .table-scroll tr.selected td { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.table-scroll tr.focused td { box-shadow: inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+.table-scroll tr.focused td:first-child { box-shadow: inset 3px 0 0 var(--accent), inset 0 1px 0 var(--accent), inset 0 -1px 0 var(--accent); }
+.path-cell { display: inline-flex; align-items: center; gap: 6px; }
+.open-folder { flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 1px solid var(--line); border-radius: 6px; background: var(--panel); color: var(--muted); }
+.open-folder:hover { color: var(--accent); background: var(--soft); }
+.ticked-count { align-self: center; font-size: 13px; font-weight: 600; color: var(--accent); margin-right: 4px; }
 .table-scroll td.selection-col, .table-scroll th.selection-col { text-align: center; width: 32px; padding-inline: 8px; }
 .column-name { max-width: clamp(135px, 15vw, 210px); }
 .column-what, .column-reason { max-width: clamp(120px, 15vw, 210px); }

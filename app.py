@@ -382,7 +382,7 @@ def launch_with_splash(root, index_directory, start_page='dashboard', start_scop
         except Exception as error:
             errorlog.record(type(error), error, error.__traceback__)
             splash.destroy()
-            messagebox.showerror(t('app.startup_failed'), str(error), parent=root)
+            devpages.inform(root, t('app.startup_failed'), str(error), error=True)
             root.destroy()
             return
         # A withdrawn window has no size, so pages that draw to its width would only draw once it is shown.
@@ -617,10 +617,12 @@ class SettingsPage:
             ))
 
     def delete_sql(self):
-        outcome = self.app.delete_scan_databases()
-        if outcome is None or outcome is False:
-            return
+        self.app.delete_scan_databases(self.sql_deleted)
+
+    def sql_deleted(self, outcome):
         deleted_count, freed_bytes = outcome
+        if not self.frame.winfo_exists():
+            return
         if deleted_count == 0:
             self.storage_feedback.set(t('settings.delete_sql_empty'))
         else:
@@ -1028,7 +1030,7 @@ class App:
         if code == i18n.configured_locale():
             return
         if self.job or any(getattr(page, 'busy', False) for page in self.pages.values()):
-            messagebox.showinfo(t('quick.busy_title'), t('lang.busy_msg'), parent=self.root)
+            devpages.inform(self.root, t('quick.busy_title'), t('lang.busy_msg'))
             self.language_var.set(dict(language_options()).get(i18n.configured_locale(), t('lang.auto')))
             return
         # Capture logical state using current locale before switching.
@@ -1115,7 +1117,7 @@ class App:
         self.scope_path.configure(text=label)
 
     def choose_folder(self):
-        selected = filedialog.askdirectory(parent=self.root, initialdir=self.selected_folder or Path.home())
+        selected = devpages.pick(self.root, filedialog.askdirectory, initialdir=self.selected_folder or Path.home())
         if selected:
             self.selected_folder = selected
             self.scope.set(scope_custom())
@@ -1124,14 +1126,14 @@ class App:
         try:
             os.startfile(location)
         except OSError as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def open_url(self, url):
         try:
             if not webbrowser.open(url):
                 raise OSError(url)
         except (OSError, webbrowser.Error) as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def about(self):
         self.show('about')
@@ -1157,20 +1159,31 @@ class App:
     def toggle_auto_baseline(self):
         i18n.update_settings(auto_baseline=bool(self.auto_baseline.get()))
 
-    def delete_scan_databases(self):
+    def _scan_databases_busy(self):
         if self.job or self.cleanup_active or any(getattr(page, 'busy', False) for page in self.pages.values()):
-            messagebox.showinfo(t('quick.busy_title'), t('settings.busy_msg'), parent=self.root)
-            return False
+            devpages.inform(self.root, t('quick.busy_title'), t('settings.busy_msg'))
+            return True
+        return False
+
+    def delete_scan_databases(self, done):
+        """Ask, then delete every stored scan and call done((deleted_count, freed_bytes))."""
+        if self._scan_databases_busy():
+            return
         stats = scan_storage_stats(self.index_directory)
         if stats['total_files'] == 0 and self.db is None and self.session_scan is None:
-            return (0, 0)
-        if not messagebox.askyesno(
-            t('settings.delete_sql_title'),
-            t('settings.delete_sql_confirm', count=stats['total_files'], size=pretty(stats['total_bytes'])),
-            default=messagebox.NO,
-            parent=self.root,
-        ):
-            return None
+            done((0, 0))
+            return
+
+        def accepted():
+            # The answer can come later; check again that nothing started meanwhile.
+            if not self.closing and not self._scan_databases_busy():
+                done(self._purge_scan_databases())
+
+        devpages.ask_yes(self.root, t('settings.delete_sql_title'),
+                         t('settings.delete_sql_confirm', count=stats['total_files'], size=pretty(stats['total_bytes'])),
+                         t('settings.delete_sql_title'), accepted)
+
+    def _purge_scan_databases(self):
         if self.db is not None:
             self.db.close()
             self.db = None
@@ -1210,10 +1223,10 @@ class App:
 
     def relaunch_as_admin(self):
         if self.job or any(getattr(page, 'busy', False) for page in self.pages.values()):
-            messagebox.showinfo(t('quick.busy_title'), t('quick.busy_msg'), parent=self.root)
+            devpages.inform(self.root, t('quick.busy_title'), t('quick.busy_msg'))
             return
         target_page = self.active_page if self.active_page in PAGE_KEYS else self.mode
-        args = ['--page', target_page]
+        args = ['--page', target_page, REPLACES_FLAG]
         scope = self.scope.get()
         if target_page not in PAGE_KEYS and scope in [path for path, _ in self.drive_list]:
             args.extend(['--scope', scope])
@@ -1265,11 +1278,11 @@ class App:
         self.update_checking = False
         if failed or result is None:
             if manual:
-                messagebox.showwarning(t('update.title'), t('update.failed'), parent=self.root)
+                devpages.inform(self.root, t('update.title'), t('update.failed'))
             return
         if not result['update']:
             if manual:
-                messagebox.showinfo(t('update.title'), t('update.up_to_date', version=VERSION), parent=self.root)
+                devpages.inform(self.root, t('update.title'), t('update.up_to_date', version=VERSION))
             return
         if manual or result['latest'] != updates.skipped():
             self.update_info = result
@@ -1278,11 +1291,8 @@ class App:
             one_click = selfupdate.install_scope() is not None
             prompt = t('update.install_prompt' if one_click else 'update.available_prompt',
                        latest=result['latest'], current=VERSION)
-            if messagebox.askyesno(t('update.title'), prompt, parent=self.root):
-                if one_click:
-                    self.start_update()
-                else:
-                    self.open_url(result['url'])
+            devpages.ask_yes(self.root, t('update.title'), prompt, t('update.install' if one_click else 'update.download'),
+                             self.start_update if one_click else lambda: self.open_url(result['url']))
 
     def start_update(self):
         """Download the new version in the background, then install it and reopen the app."""
@@ -1342,7 +1352,7 @@ class App:
         if not state or not state['file'] or scope not in ('user', 'machine'):
             return
         if self.busy_anywhere():
-            messagebox.showinfo(t('update.title'), t('update.busy'), parent=self.root)
+            devpages.inform(self.root, t('update.title'), t('update.busy'))
             return
         try:
             selfupdate.start_setup(state['file'], state['manifest'], scope, DATA_DIR / 'update-setup.log')
@@ -1357,10 +1367,11 @@ class App:
     def update_failed(self, code):
         message = t(UPDATE_ERRORS[code])
         if code == 'untrusted':  # something may be wrong with the download itself, so do not point back at it
-            messagebox.showerror(t('update.title'), message, parent=self.root)
-        elif self.update_info and messagebox.askyesno(
-                t('update.title'), message + '\n\n' + t('update.open_page'), icon='warning', parent=self.root):
-            self.open_url(self.update_info['url'])
+            devpages.inform(self.root, t('update.title'), message, error=True)
+        elif self.update_info:
+            url = self.update_info['url']
+            devpages.ask_yes(self.root, t('update.title'), message + '\n\n' + t('update.open_page'),
+                             t('update.download'), lambda: self.open_url(url))
 
     def finish_update(self):
         """After a one-click update reopens the app: say how it went and remove the installer."""
@@ -1788,7 +1799,10 @@ class App:
                 self.pending_preview = None
             try:
                 if event == 'done':
-                    self.finish_scan(self.pending_database, value)
+                    if self.ask_keep_partial(self.pending_database, value):
+                        self.pending_database = None  # the question owns the file now
+                    else:
+                        self.finish_scan(self.pending_database, value)
                     if self.database == self.pending_database:
                         self.pending_database = None
             except (OSError, sqlite3.Error) as error:
@@ -1843,15 +1857,47 @@ class App:
             self.status.set(t('status.cancelled'))
         elif event == 'error':
             self.status.set(t('status.aborted'))
-            messagebox.showerror(t('dialog.aborted'), value, parent=self.root)
+            devpages.inform(self.root, t('dialog.aborted'), value, error=True)
         self.update_cards()
         self.update_next_bar()
         self.refresh(preserve_scroll=preserve_scan_scroll)
         self.page_finished()
 
-    def finish_scan(self, database, value):
+    def ask_keep_partial(self, database, value):
+        """In the web window, ask in its own dialog whether to look at a stopped scan. True when asked."""
+        count, stopped = value[0], value[3]
+        if devpages.web_dialogs is None or not stopped or not count:
+            return False
+        self.status.set(t('status.scan_kept') if self.db is not None else t('status.cancelled'))
+        answered = {'done': False}
+
+        def keep():
+            answered['done'] = True
+            if self.job or self.closing:
+                remove_database(database)
+                return
+            try:
+                self.finish_scan(database, value, keep_partial=True)
+            except (OSError, sqlite3.Error) as error:
+                devpages.inform(self.root, t('dialog.aborted'), str(error), error=True)
+            if self.database != database:
+                remove_database(database)
+            self.update_cards()
+            self.update_next_bar()
+            self.refresh()
+            self.page_finished()
+
+        def drop():
+            if not answered['done']:
+                remove_database(database)
+
+        devpages.web_dialogs.question(t('status.scan_partial_title'), t('status.scan_partial_prompt'),
+                                      t('web.view_partial'), keep, on_no=drop)
+        return True
+
+    def finish_scan(self, database, value, keep_partial=False):
         count, total, skipped, stopped, scope, methods = value
-        if stopped and (not count or not messagebox.askyesno(
+        if stopped and not keep_partial and (not count or not messagebox.askyesno(
                 t('status.scan_partial_title'), t('status.scan_partial_prompt'),
                 default=messagebox.NO, parent=self.root)):
             self.status.set(t('status.scan_kept') if self.db is not None else t('status.cancelled'))
@@ -2111,6 +2157,20 @@ class App:
             self.destroy()
             return
         wait = False
+        if self.cleanup_active and devpages.web_dialogs is not None:
+            self.close_prompt = True
+
+            def answered(choice):
+                self.close_prompt = False
+                if choice is not None and not self.closing and (self.job or any(p.busy for p in self.pages.values())):
+                    self.stop_for_close(choice)
+                elif choice is not None and not self.closing:
+                    self.destroy()  # the cleanup ended while the question was open
+
+            devpages.web_dialogs.question(t('cleanup.close_title'), t('web.close_prompt'), t('web.close_wait'),
+                                          lambda: answered(True), on_no=lambda: answered(None),
+                                          alt=(t('web.close_stop'), lambda: answered(False)))
+            return
         if self.cleanup_active:
             self.close_prompt = True
             try:
@@ -2120,6 +2180,10 @@ class App:
                 self.close_prompt = False
             if wait is None:
                 return
+        self.stop_for_close(wait)
+
+    def stop_for_close(self, wait):
+        """Close once background work ends. wait lets a running cleanup finish instead of stopping it."""
         self.closing = True
         self.status.set(t('cleanup.close_waiting'))
         if self.job != 'cleanup' or not wait:
@@ -2151,7 +2215,7 @@ class App:
             return max(1, round(value * engine.GIB))
         except ValueError:
             if not quiet:
-                messagebox.showerror(t('dialog.invalid_threshold_title'), t('dialog.invalid_threshold_msg'), parent=self.root)
+                devpages.inform(self.root, t('dialog.invalid_threshold_title'), t('dialog.invalid_threshold_msg'), error=True)
             return None
 
     def old_days(self, quiet=False):
@@ -2162,7 +2226,7 @@ class App:
             return value
         except ValueError:
             if not quiet:
-                messagebox.showerror(t('dialog.invalid_days_title'), t('dialog.invalid_days_msg'), parent=self.root)
+                devpages.inform(self.root, t('dialog.invalid_days_title'), t('dialog.invalid_days_msg'), error=True)
             return None
 
     def page_finished(self):
@@ -3887,10 +3951,9 @@ class App:
         if skipped:
             warning += '\n' + t('comfy.clean.warning_skipped', count=skipped)
         lines = [f'{pretty(row["size"]):>12}   {row["path"]}' for row in rows]
-        if devpages.confirm(self.root, lambda units: px(self.root, units), t('dialog.recycle_title'),
-                            t('comfy.clean.heading', count=len(rows), size=total), lines, warning,
-                            t('btn.confirm_move')):
-            self.recycle_models(rows, skipped)
+        devpages.ask(self.root, lambda units: px(self.root, units), t('dialog.recycle_title'),
+                     t('comfy.clean.heading', count=len(rows), size=total), lines, warning,
+                     t('btn.confirm_move'), lambda: self.recycle_models(rows, skipped))
 
     def recycle_models(self, rows, accepted_issues):
         if self.job or self.closing or self.cleanup_active:
@@ -3979,7 +4042,7 @@ class App:
             try:
                 windows.reveal(rows[0]['path'], self.mode == 'overview')
             except OSError as error:
-                messagebox.showerror(t('dialog.cannot_open_path'), str(error), parent=self.root)
+                devpages.inform(self.root, t('dialog.cannot_open_path'), str(error), error=True)
 
     def open_keep(self):
         rows = self.selection()
@@ -3987,7 +4050,7 @@ class App:
             try:
                 windows.reveal(rows[0]['keep'])
             except OSError as error:
-                messagebox.showerror(t('dialog.cannot_open_path'), str(error), parent=self.root)
+                devpages.inform(self.root, t('dialog.cannot_open_path'), str(error), error=True)
 
     def ask_ai_item(self, name, path, size_text='—', what='', advice='', reason='', provider=None):
         """Copy a username-redacted question about any item and open a free web AI."""
@@ -4063,7 +4126,7 @@ class App:
     def export(self):
         if (self.db is None and self.mode != 'models') or self.job:
             return
-        path = filedialog.asksaveasfilename(parent=self.root, defaultextension='.csv',
+        path = devpages.pick(self.root, filedialog.asksaveasfilename, defaultextension='.csv',
                                             filetypes=[(t('export.csv_type'), '*.csv')],
                                             initialfile=f"tarodisk-{self.mode}-{time.strftime('%Y%m%d')}.csv")
         if not path:
@@ -4112,9 +4175,9 @@ class App:
         if self.job or self.db is None:
             return
         if self.partial:
-            messagebox.showinfo(t('dialog.scan_incomplete_title'), t('dialog.scan_incomplete_save'), parent=self.root)
+            devpages.inform(self.root, t('dialog.scan_incomplete_title'), t('dialog.scan_incomplete_save'))
             return
-        destination = filedialog.asksaveasfilename(parent=self.root, defaultextension='.diskscan',
+        destination = devpages.pick(self.root, filedialog.asksaveasfilename, defaultextension='.diskscan',
                                                   filetypes=[(t('dialog.baseline_filetype'), '*.diskscan')],
                                                   initialfile=f'disk-baseline-{date(self.scan_date)}.diskscan')
         if not destination:
@@ -4228,7 +4291,7 @@ class App:
         if self.job or self.db is None or not source:
             return
         if self.partial:
-            messagebox.showinfo(t('dialog.scan_incomplete_title'), t('dialog.scan_incomplete_load'), parent=self.root)
+            devpages.inform(self.root, t('dialog.scan_incomplete_title'), t('dialog.scan_incomplete_load'))
             return
         self.growth_selected_path = source if isinstance(source, engine.Snapshot) else Path(source)
 
@@ -4245,9 +4308,9 @@ class App:
         if self.job or self.db is None:
             return
         if self.partial:
-            messagebox.showinfo(t('dialog.scan_incomplete_title'), t('dialog.scan_incomplete_load'), parent=self.root)
+            devpages.inform(self.root, t('dialog.scan_incomplete_title'), t('dialog.scan_incomplete_load'))
             return
-        source = filedialog.askopenfilename(parent=self.root, filetypes=[(t('dialog.baseline_filetype'), '*.diskscan')])
+        source = devpages.pick(self.root, filedialog.askopenfilename, filetypes=[(t('dialog.baseline_filetype'), '*.diskscan')])
         if not source:
             return
         self.compare_baseline_file(source)
@@ -4271,6 +4334,9 @@ class App:
 
     def model_scope(self):
         if self.job:
+            return
+        if devpages.web_dialogs is not None:
+            self.web_model_scope()
             return
         dialog = tk.Toplevel(self.root)
         dialog.title(t('dialog.model_scope_title'))
@@ -4322,7 +4388,7 @@ class App:
 
         def run():
             if not models or not workflows:
-                messagebox.showinfo(t('dialog.missing_scope_title'), t('dialog.missing_scope_msg'), parent=dialog)
+                devpages.inform(dialog, t('dialog.missing_scope_title'), t('dialog.missing_scope_msg'))
                 return
             dialog.destroy()
             self.start_model_audit(models, workflows)
@@ -4335,7 +4401,7 @@ class App:
             redraw_models()
             redraw_workflows()
             if not found_models and not found_workflows:
-                messagebox.showinfo(t('dialog.not_found_title'), t('dialog.not_found_msg'), parent=dialog)
+                devpages.inform(dialog, t('dialog.not_found_title'), t('dialog.not_found_msg'))
 
         button(footer, t('dialog.compare_refs'), run, True).pack(side='right')
         button(footer, t('btn.cancel'), dialog.destroy).pack(side='right', padx=8)
@@ -4345,6 +4411,62 @@ class App:
                 t('dialog.workflow_skipped_title'), '\n\n'.join(f'{path}\n{reason}' for path, reason in self.model_summary[4]), dialog)).pack(side='left')
         dialog.bind('<Escape>', lambda _: dialog.destroy())
         dialog.grab_set()
+
+    def web_model_scope(self):
+        """The folder lists the ComfyUI audit reads, edited in the web window."""
+        groups = [dict(key='models', title=t('dialog.model_folders_title'), subtitle=t('dialog.model_folders_sub'),
+                       paths=list(self.model_roots)),
+                  dict(key='workflows', title=t('dialog.workflow_folders_title'),
+                       subtitle=t('dialog.workflow_folders_sub'), paths=list(self.workflow_roots))]
+
+        def paths(dialog, key):
+            return next((group['paths'] for group in dialog['groups'] if group['key'] == key), None)
+
+        def add(dialog, key):
+            current = paths(dialog, key)
+            if current is None:
+                return
+            directory = devpages.pick(self.root, filedialog.askdirectory,
+                                      initialdir=current[-1] if current else Path.home())
+            if directory:
+                path = Path(directory)
+                if key == 'models' and (path / 'models').is_dir():
+                    path /= 'models'
+                if engine.normal(path) not in {engine.normal(old) for old in current}:
+                    current.append(str(path))
+
+        def remove(dialog, value):
+            current = paths(dialog, value.get('group')) if isinstance(value, dict) else None
+            index = value.get('index') if current is not None else None
+            if type(index) is int and 0 <= index < len(current):
+                del current[index]
+
+        def discover(dialog, _value):
+            found_models, found_workflows = comfy.discover([path for path, fixed in self.drive_list if fixed])
+            for additions, current in ((found_models, paths(dialog, 'models')), (found_workflows, paths(dialog, 'workflows'))):
+                existing = {engine.normal(path) for path in current}
+                current.extend(path for path in additions if engine.normal(path) not in existing)
+            if not found_models and not found_workflows:
+                devpages.inform(self.root, t('dialog.not_found_title'), t('dialog.not_found_msg'))
+
+        def skipped(_dialog, _value):
+            if self.model_summary and self.model_summary[4]:
+                self.text_dialog(t('dialog.workflow_skipped_title'),
+                                 '\n\n'.join(f'{path}\n{reason}' for path, reason in self.model_summary[4]), self.root)
+
+        def run(dialog):
+            models, workflows = paths(dialog, 'models'), paths(dialog, 'workflows')
+            if not models or not workflows:
+                devpages.inform(self.root, t('dialog.missing_scope_title'), t('dialog.missing_scope_msg'))
+                return False
+            if not self.job:
+                self.start_model_audit(list(models), list(workflows))
+
+        buttons = [('detect', t('dialog.detect_comfy'))]
+        if self.model_summary and self.model_summary[4]:
+            buttons.append(('skipped', t('dialog.last_skipped')))
+        devpages.web_dialogs.folders(t('dialog.model_scope_title'), groups, buttons, t('dialog.compare_refs'), run,
+                                     dict(add=add, remove=remove, detect=discover, skipped=skipped))
 
     def start_model_audit(self, models, workflows):
         if self.job:
@@ -4372,6 +4494,9 @@ class App:
 
     @staticmethod
     def text_dialog(title, contents, parent):
+        if devpages.web_dialogs is not None:
+            devpages.web_dialogs.info(title, contents)
+            return
         dialog = tk.Toplevel(parent)
         dialog.title(title)
         width, height = fit_window(dialog, 720, 375)
@@ -4405,6 +4530,13 @@ class App:
     def preview(self):
         rows = self.selection()
         if self.job or not rows or any(row['advice'] not in engine.RECYCLABLE for row in rows):
+            return
+        if devpages.web_dialogs is not None:
+            estimate = t('cleanup.estimated_size', size=pretty(sum(row['size'] for row in rows)))
+            lines = [line for row in rows for line in (row['path'], f"    {pretty(row['size'])} · {row['reason']}")]
+            devpages.web_dialogs.ask(t('dialog.recycle_title'), t('dialog.recycle_heading', count=len(rows), size=estimate),
+                                     lines, t('dialog.recycle_warning') + '\n' + t('cleanup.to_recycle'),
+                                     t('btn.confirm_move'), lambda: self.cleanup(rows))
             return
         dialog = tk.Toplevel(self.root)
         dialog.title(t('dialog.recycle_title'))
@@ -4711,6 +4843,21 @@ def request_startup_admin(argv):
         return False
 
 
+# Passed to a copy that replaces this one (the switch to administrator): it waits for this copy
+# to close instead of calling it to the front.
+REPLACES_FLAG = '--replaces-running'
+
+
+def claim_single_instance(argv):
+    """The lock for this data folder, or None after asking the copy already open to come forward."""
+    import single_instance
+    wait = 60.0 if REPLACES_FLAG in argv or '--admin-requested' in argv else 0.0
+    instance = single_instance.claim(DATA_DIR, wait_seconds=wait)
+    if instance is None and not wait:
+        single_instance.show_existing(DATA_DIR)
+    return instance
+
+
 def main():
     if sys.platform != 'win32':
         raise SystemExit(t('app.win_only'))
@@ -4740,14 +4887,18 @@ def main():
         root.withdraw()
         root.destroy()
         return
-    if request_startup_admin(sys.argv[1:]):
+    # Claim first: a second launch must bring the open copy forward before any UAC prompt.
+    instance = claim_single_instance(sys.argv[1:])
+    if instance is None:
         return
+    if request_startup_admin(sys.argv[1:]):
+        return  # the administrator copy waits for this one to exit and takes the lock
     start_page, start_scope = _parse_startup_args(sys.argv[1:])
     windows.enable_dpi_awareness()
     if '--classic' not in sys.argv and i18n.resource_path('frontend', 'dist', 'index.html').is_file():
         import web_desktop
         try:
-            web_desktop.run(start_page, start_scope, version=VERSION)
+            web_desktop.run(start_page, start_scope, version=VERSION, instance=instance)
             return
         except (ImportError, OSError, RuntimeError):
             errorlog.install(DATA_DIR, version=VERSION)
@@ -4757,6 +4908,18 @@ def main():
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     errorlog.install(DATA_DIR, root, VERSION)
     launch_with_splash(root, DATA_DIR, start_page=start_page, start_scope=start_scope)
+    asked = threading.Event()
+    instance.listen(asked.set)
+
+    def come_forward():  # Tk is not thread-safe, so the listener only sets a flag
+        if asked.is_set():
+            asked.clear()
+            if root.state() in ('withdrawn', 'iconic'):
+                root.deiconify()
+            root.lift()
+            root.focus_force()
+        root.after(500, come_forward)
+    root.after(500, come_forward)
     root.mainloop()
 
 

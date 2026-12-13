@@ -1,11 +1,11 @@
 {
   "web.alwaysAdmin": "Sempre executar como administrador",
   "web.adminHint": "O Windows pedirá permissão na próxima inicialização. Cancele para abrir com permissões normais.",
-  "web.minimizeToTray": "Minimizar para a área de notificação",
-  "web.minimizeToTrayHint": "Ao minimizar, o app sai da barra de tarefas; clique no ícone no canto inferior direito para abri-lo. Fechar a janela ainda encerra o app.",
+  "web.toTray": "Minimizar e fechar para a área de notificação",
+  "web.toTrayHint": "O TaroDisk sai da barra de tarefas e verificações e tarefas continuam. Clique no ícone para abrir; para sair, clique com o botão direito e escolha Sair.",
   "tray.open": "Abrir",
   "tray.exit": "Sair",
-  "tray.still_running": "O TaroDisk está na área de notificação. Clique no ícone para abri-lo.",
+  "tray.still_running": "O TaroDisk continua em execução. Para sair, clique com o botão direito no ícone e escolha Sair.",
   "web.quickStart": "Calculando o cache recuperável",
   "web.refreshKinds": "Atualizar cache, projetos, IA e jogos",
   "web.library": "Aplicativos e modelos",
@@ -1371,5 +1371,10 @@
   "manage.preview_truncated": "(mostrando os {shown} maiores)",
   "manage.preview_empty": "Nenhum arquivo elegível para visualizar.",
   "settings.ai_provider": "Serviço padrão para \"Perguntar à IA\" (salvo automaticamente)",
-  "askai.choose_provider": "Escolher serviço de IA"
+  "askai.choose_provider": "Escolher serviço de IA",
+  "web.dialog_more_lines": "…e mais {count:,} linhas",
+  "web.close_prompt": "Uma limpeza ainda está em andamento. Feche quando ela terminar ou pare no próximo ponto seguro e feche. O resultado fica registrado em last-cleanup.json, na pasta do aplicativo.",
+  "web.close_wait": "Fechar ao terminar",
+  "web.close_stop": "Parar e fechar",
+  "web.view_partial": "Ver resultados parciais"
 }

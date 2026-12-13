@@ -15,6 +15,7 @@ import Preferences from './Preferences.vue'
 import Explorer from './Explorer.vue'
 import Management from './Management.vue'
 import HoverCard from './HoverCard.vue'
+import AppDialog from './AppDialog.vue'
 import SplashScreen from './SplashScreen.vue'
 import logo from '../../assets/disk-inspector.png'
 
@@ -162,7 +163,8 @@ onUnmounted(() => {
       </div>
       <div v-if="error" class="banner alert" role="alert"><CircleAlert/>{{error}}<div class="spacer"/><button class="iconbtn" @click="error=''"><X/></button></div>
       <div v-if="state.measuring && mode!=='quick'" class="banner" role="status"><LoaderCircle class="spin"/><span>{{state.measuring}}</span><button class="btn" @click="act('stop_measure')">{{t('btn.stop')}}</button></div>
-      <div v-if="state.job && !isExplorer(mode)" class="banner"><LoaderCircle class="spin"/><span>{{state.status}}</span><button class="btn" @click="act('stop')">{{t('btn.stop')}}</button></div>
+      <div v-if="state.cleaning" class="banner cleaning" role="status" aria-live="polite"><LoaderCircle class="spin"/><span>{{state.cleaning}}</span><button v-if="state.job==='cleanup'" class="btn" @click="act('stop')">{{t('btn.stop')}}</button></div>
+      <div v-else-if="state.job && !isExplorer(mode)" class="banner"><LoaderCircle class="spin"/><span>{{state.status}}</span><button class="btn" @click="act('stop')">{{t('btn.stop')}}</button></div>
       <div class="scroll" ref="scroller">
         <div class="content" :key="mode+'-'+state.locale">
           <Dashboard v-if="mode==='dashboard'" :data="state.data" :busy="state.busy" :measuring="!!state.measuring" @navigate="navigate"/>
@@ -173,5 +175,6 @@ onUnmounted(() => {
       </div>
     </main>
     <HoverCard :key="mode+'-'+state.locale"/>
+    <AppDialog :dialog="state.dialog ?? null"/>
   </div>
 </template>

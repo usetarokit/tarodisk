@@ -10,6 +10,7 @@ import cleaners
 import games
 import gametitles
 import windows
+import devpages
 from devpages import BG, INK, LINE, MUTED, PANEL, Page, load_cache, pretty, save_cache, stamp, ui_font
 from i18n import t
 
@@ -182,7 +183,11 @@ class GameLibrary(Page):
         if not count:
             self.status.set(t('games.lookup_none'))
             return
-        if not messagebox.askyesno(t('games.lookup_title'), t('games.lookup_msg', count=count), parent=self.root):
+        devpages.ask_yes(self.root, t('games.lookup_title'), t('games.lookup_msg', count=count),
+                         t('games.btn_lookup_names'), lambda: self.start_lookup(found))
+
+    def start_lookup(self, found):
+        if self.busy or not self.frame.winfo_exists():
             return
 
         def task():
@@ -526,14 +531,14 @@ class GameLibrary(Page):
             else:
                 windows.reveal(game.path)
         except OSError as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def _open_uri(self, uri, status_text):
         try:
             os.startfile(uri)
             self.status.set(status_text)
         except OSError as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            devpages.inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def open_platform_settings(self):
         game = self.selected_game()
@@ -551,23 +556,52 @@ class GameLibrary(Page):
             return
         self._open_uri('ms-settings:appsfeatures', t('games.open_win_apps_status', name=gametitles.display_name(game)))
 
+    def open_web_guide(self):
+        game = self.selected_game()
+        keys = [key for key, _, _ in self.GUIDE_TABS]
+        selected = keys.index(game.platform if game.platform in keys else 'standalone') if game else 0
+        buttons = [('steam', t('games.guide.btn_steam_settings')), ('apps', t('games.guide.btn_win_apps'))]
+        if game and os.path.isdir(game.path):
+            buttons.append(('folder', t('games.guide.btn_open_game_dir')))
+        extras = {
+            'steam': lambda _dialog, _value: self._open_uri('steam://open/settings', t('games.open_steam_status')),
+            'apps': lambda _dialog, _value: self._open_uri('ms-settings:appsfeatures', t('games.open_win_apps_generic')),
+            'folder': lambda _dialog, _value: self.reveal(),
+        }
+        devpages.web_dialogs.guide(
+            t('games.guide.title'), t('games.guide.heading'), t('games.guide.subtitle'),
+            [dict(title=t(tab_key), body=t(body_key)) for _, tab_key, body_key in self.GUIDE_TABS],
+            selected, buttons, extras)
+
     def uninstall(self):
         game = self.selected_game()
         if not game:
             return
         appid = str(game.appid or '').strip()
         if game.platform == 'steam' and appid.isdigit():
-            if not messagebox.askyesno(
-                t('games.uninstall_steam_title'),
+            devpages.ask_yes(
+                self.root, t('games.uninstall_steam_title'),
                 t('games.uninstall_steam_msg', name=gametitles.display_name(game), size=pretty(game.size)),
-                parent=self.root,
-            ):
-                return
-            self._open_uri(f'steam://uninstall/{appid}', t('games.uninstall_steam_status', name=gametitles.display_name(game)))
+                t('games.uninstall_steam_title'),
+                lambda: self._open_uri(f'steam://uninstall/{appid}',
+                                       t('games.uninstall_steam_status', name=gametitles.display_name(game))))
             return
         self._open_uri('ms-settings:appsfeatures', t('games.open_win_apps_status', name=gametitles.display_name(game)))
 
+    GUIDE_TABS = (
+        ('steam', 'games.guide.tab_steam', 'games.guide.body_steam'),
+        ('hoyoplay', 'games.guide.tab_hoyoplay', 'games.guide.body_hoyoplay'),
+        ('epic', 'games.guide.tab_epic', 'games.guide.body_epic'),
+        ('xbox', 'games.guide.tab_xbox', 'games.guide.body_xbox'),
+        ('riot', 'games.guide.tab_riot', 'games.guide.body_riot'),
+        ('standalone', 'games.guide.tab_standalone', 'games.guide.body_standalone'),
+        ('compress', 'games.guide.tab_compress', 'games.guide.body_compress'),
+    )
+
     def open_guide(self):
+        if devpages.web_dialogs is not None:
+            self.open_web_guide()
+            return
         dialog = tk.Toplevel(self.root)
         dialog.title(t('games.guide.title'))
         dialog.transient(self.root)
@@ -607,15 +641,7 @@ class GameLibrary(Page):
         notebook = ttk.Notebook(panel)
         notebook.pack(fill='both', expand=True)
 
-        tabs = (
-            ('steam', 'games.guide.tab_steam', 'games.guide.body_steam'),
-            ('hoyoplay', 'games.guide.tab_hoyoplay', 'games.guide.body_hoyoplay'),
-            ('epic', 'games.guide.tab_epic', 'games.guide.body_epic'),
-            ('xbox', 'games.guide.tab_xbox', 'games.guide.body_xbox'),
-            ('riot', 'games.guide.tab_riot', 'games.guide.body_riot'),
-            ('standalone', 'games.guide.tab_standalone', 'games.guide.body_standalone'),
-            ('compress', 'games.guide.tab_compress', 'games.guide.body_compress'),
-        )
+        tabs = self.GUIDE_TABS
         tab_frames = {}
         font = ui_font()
         for key, tab_key, body_key in tabs:

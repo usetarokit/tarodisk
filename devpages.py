@@ -107,6 +107,45 @@ def chip(parent, color, background, text):
              highlightbackground=LINE, highlightthickness=1).pack(side='left', padx=(0, 6))
 
 
+# The Vue shell sets this to an object with ask/report/info. Its Tk root is invisible, so Tk
+# windows would open behind the app and freeze it; None keeps the Tk dialogs below.
+web_dialogs = None
+
+
+def ask(root, px, title, heading, lines, warning, action_text, then):
+    """Ask before a cleanup and call then() if the user agrees."""
+    if web_dialogs is not None:
+        web_dialogs.ask(title, heading, lines, warning, action_text, then)
+    elif confirm(root, px, title, heading, lines, warning, action_text):
+        then()
+
+
+def ask_yes(root, title, message, action_text, then):
+    """A yes/no question; then() runs on yes. No is the default."""
+    if web_dialogs is not None:
+        web_dialogs.question(title, message, action_text, then)
+    elif messagebox.askyesno(title, message, default=messagebox.NO, parent=root):
+        then()
+
+
+def pick(root, function, **options):
+    """Run a Windows file or folder picker (a tkinter.filedialog function) above the web window."""
+    if web_dialogs is None:
+        return function(parent=root, **options)
+    root.attributes('-topmost', True)  # the picker belongs to the hidden root, so it rises with it
+    try:
+        return function(parent=root, **options)
+    finally:
+        root.attributes('-topmost', False)
+
+
+def inform(root, title, message, error=False):
+    if web_dialogs is not None:
+        web_dialogs.info(title, message, error=error)
+    else:
+        (messagebox.showerror if error else messagebox.showinfo)(title, message, parent=root)
+
+
 def confirm(root, px, title, heading, lines, warning, action_text):
     """Modal list dialog. Returns True when the user presses the action button."""
     dialog = tk.Toplevel(root)
@@ -265,7 +304,7 @@ class Page:
             message = t('cleanup.busy_other')
         else:
             return False
-        messagebox.showinfo(t('quick.busy_title'), message, parent=self.root)
+        inform(self.root, t('quick.busy_title'), message)
         return True
 
     def run(self, task, *, cleanup=None):
@@ -307,7 +346,7 @@ class Page:
                 if self.app.closing:
                     continue
                 if event == 'error':
-                    messagebox.showerror(t('dialog.aborted'), value, parent=self.root)
+                    inform(self.root, t('dialog.aborted'), value, error=True)
                 elif event == 'idle':
                     self.finished()
                     self.app.page_finished()
@@ -653,7 +692,7 @@ class QuickClean(Page):
             else:
                 windows.reveal(location)
         except OSError as error:
-            messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+            inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def clean(self):
         targets = [target for target in cleaners.CATALOG if target.key in self.checked and self.reason(target) is None]
@@ -686,8 +725,7 @@ class QuickClean(Page):
             return
         if not any(plan.files for plan in plans):
             details = [error for plan in plans for error in plan.errors]
-            messagebox.showinfo(t('quick.confirm_title'), '\n'.join([t('quick.no_planned_items'), *details[:8]]),
-                                parent=self.root)
+            inform(self.root, t('quick.confirm_title'), '\n'.join([t('quick.no_planned_items'), *details[:8]]))
             return
         lines = []
         total = 0
@@ -703,12 +741,12 @@ class QuickClean(Page):
             if not plan.files:
                 lines.append(f"    {t('quick.no_planned_items')}")
             lines.extend(f'    {error}' for error in plan.errors[:5])
-        warning = t('quick.confirm_warning')
-        if not confirm(self.root, self.px, t('quick.confirm_title'),
-                       t('quick.confirm_heading', count=len(plans), size=pretty(total)),
-                       lines, warning, t('quick.confirm_action')):
-            return
-        if self.app.job or self.app.closing:
+        ask(self.root, self.px, t('quick.confirm_title'),
+            t('quick.confirm_heading', count=len(plans), size=pretty(total)),
+            lines, t('quick.confirm_warning'), t('quick.confirm_action'), lambda: self.start_cleanup(plans))
+
+    def start_cleanup(self, plans):
+        if self.app.job or self.app.closing or not self.frame.winfo_exists() or self.cleanup_blocked():
             return
         hwnd = int(self.root.wm_frame(), 0)
         cleanup = CleanupReport('quick', [plan.target.key for plan in plans])
@@ -753,7 +791,7 @@ class QuickClean(Page):
                 elif event == 'report':
                     self.pending_report = value
                 elif event == 'error':
-                    messagebox.showerror(t('dialog.aborted'), value, parent=self.root)
+                    inform(self.root, t('dialog.aborted'), value, error=True)
                 elif event == 'idle':
                     self.finished()
                     self.app.page_finished()
@@ -782,6 +820,8 @@ class QuickClean(Page):
 
 def show_cleanup_report(root, px, headline, cleanup, lines, errors):
     """The one window every cleanup ends with: what was done, the space and time it took, then what was not done."""
+    if web_dialogs is not None:
+        return web_dialogs.report(headline, cleanup.space_summary(), lines, errors)
     dialog = tk.Toplevel(root)
     dialog.title(t('quick.report_title'))
     dialog.transient(root)
@@ -934,7 +974,7 @@ class ProjectArtifacts(Page):
     def choose(self, replace=False):
         if self.busy:
             return
-        selected = filedialog.askdirectory(parent=self.root, initialdir=self.roots[0] if self.roots else str(Path.home()))
+        selected = pick(self.root, filedialog.askdirectory, initialdir=self.roots[0] if self.roots else str(Path.home()))
         if not selected:
             return
         selected = os.path.normpath(selected)
@@ -946,7 +986,7 @@ class ProjectArtifacts(Page):
     def start(self):
         roots = [path for path in self.roots if os.path.isdir(path)]
         if not roots:
-            messagebox.showinfo(t('projects.no_scope_title'), t('projects.no_scope_msg'), parent=self.root)
+            inform(self.root, t('projects.no_scope_title'), t('projects.no_scope_msg'))
             return
         save_settings(project_roots=self.roots, stale_days=self.stale_days())
         self.found.clear()
@@ -1126,7 +1166,7 @@ class ProjectArtifacts(Page):
                     raise NotADirectoryError(item.path)
                 os.startfile(item.path, 'explore')
             except OSError as error:
-                messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
+                inform(self.root, t('dialog.cannot_open'), str(error), error=True)
 
     def delete(self):
         chosen = [(iid, item) for iid, item in self.found.items() if item.path in self.checked]
@@ -1139,11 +1179,15 @@ class ProjectArtifacts(Page):
                  for _, item in chosen]
         heavy_text = t('projects.confirm_heavy', count=heavy) if heavy else ''
         warning = t('projects.confirm_warning', heavy=heavy_text)
-        if not confirm(self.root, self.px, t('projects.confirm_title'),
-                       t('projects.confirm_heading', count=len(chosen), size=pretty(total)),
-                       lines, warning, t('projects.confirm_action')):
-            return
+        ask(self.root, self.px, t('projects.confirm_title'),
+            t('projects.confirm_heading', count=len(chosen), size=pretty(total)),
+            lines, warning, t('projects.confirm_action'), lambda: self.start_delete(chosen))
 
+    def start_delete(self, chosen):
+        # The answer can come later: drop anything a new search replaced meanwhile.
+        chosen = [(iid, item) for iid, item in chosen if self.found.get(iid) is item]
+        if not chosen or self.app.closing or not self.frame.winfo_exists() or self.cleanup_blocked():
+            return
         cleanup = CleanupReport('projects', [item.path for _, item in chosen])
 
         def task():

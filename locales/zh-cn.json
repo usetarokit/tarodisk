@@ -1,11 +1,11 @@
 {
   "web.alwaysAdmin": "始终以管理员身份运行",
   "web.adminHint": "下次启动时 Windows 会请求授权。取消后以普通权限打开。",
-  "web.minimizeToTray": "最小化时收到右下角托盘",
-  "web.minimizeToTrayHint": "最小化后不占任务栏，点击右下角的图标即可打开。关闭窗口仍会退出程序。",
+  "web.toTray": "最小化或点 X 时收到右下角系统托盘",
+  "web.toTrayHint": "不占任务栏，扫描和任务会继续。点右下角图标就能打开；要退出，请在图标上右键选择“退出”。",
   "tray.open": "打开",
   "tray.exit": "退出",
-  "tray.still_running": "TaroDisk 已收到右下角，点击图标即可打开。",
+  "tray.still_running": "TaroDisk 仍在后台运行。要退出，请在右下角图标上右键选择“退出”。",
   "web.quickStart": "正在估算可清理的缓存",
   "web.refreshKinds": "刷新缓存、项目、AI 和游戏",
   "web.library": "应用和模型",
@@ -1371,5 +1371,10 @@
   "manage.preview_truncated": "（仅显示最大的前 {shown} 项）",
   "manage.preview_empty": "目前没有符合条件的文件可预览。",
   "settings.ai_provider": "“问 AI”默认服务（点击即开，切换会自动记住）",
-  "askai.choose_provider": "切换 AI 服务"
+  "askai.choose_provider": "切换 AI 服务",
+  "web.dialog_more_lines": "…还有 {count:,} 行未列出",
+  "web.close_prompt": "清理仍在进行。可以等它完成后再关闭，或在下一个安全停止点停下后关闭。结果会记录在程序文件夹的 last-cleanup.json。",
+  "web.close_wait": "完成后关闭",
+  "web.close_stop": "停下并关闭",
+  "web.view_partial": "查看部分结果"
 }

@@ -1,4 +1,6 @@
 """Local Vue shell. Tk owns the existing controller, dialogs and job queue in its own process."""
+import copy
+import ctypes as ct
 import json
 import multiprocessing
 import sys
@@ -43,6 +45,111 @@ class HealthReader:
         return dict(self.sample or {'disks': [], 'timestamp': None}, busy=busy)
 
 
+class WebDialogs:
+    """Questions, reports and notices, drawn by the Vue window.
+
+    The Tk root is invisible, so a Tk window would open behind the app and hold every click
+    until someone found it. These stack instead: the newest is on screen, and closing it shows the one below.
+    Kinds: confirm, report, info, error, choose (a tick list), guide (tabs) and folders (path lists).
+    """
+    LINES = 300  # a long list stays readable and the snapshot stays small
+
+    def __init__(self):
+        self.queue = []
+        self.last_id = 0
+
+    def _push(self, dialog, then=None, on_no=None, extras=None):
+        self.last_id += 1
+        self.queue.append(dict(dialog=dict(dialog, id=self.last_id), then=then, on_no=on_no, extras=extras or {}))
+
+    @classmethod
+    def _lines(cls, lines):
+        lines = [str(line) for line in lines]
+        if len(lines) > cls.LINES:
+            lines = [*lines[:cls.LINES], t('web.dialog_more_lines', count=len(lines) - cls.LINES)]
+        return lines
+
+    def ask(self, title, heading, lines, warning, action, then):
+        self._push(dict(kind='confirm', title=title, heading=heading, warning=warning, danger=True,
+                        action=action, lines=self._lines(lines)), then)
+
+    def question(self, title, message, action, then, on_no=None, alt=None):
+        """Yes runs then(); Cancel, Esc or closing runs on_no(). alt: (label, callback) for a third answer."""
+        self._push(dict(kind='confirm', title=title, heading=title, body=message, action=action,
+                        alt=alt[0] if alt else '', lines=[]),
+                   then, on_no, extras={'alt': alt[1]} if alt else None)
+
+    def report(self, headline, summary, lines, errors):
+        lines = list(lines)
+        if errors:
+            lines = [*lines, '', t('quick.report_examples'), *errors[:20]] if lines else list(errors[:20])
+        self._push(dict(kind='report', title=t('quick.report_title'), heading=headline, summary=summary,
+                        notDone=t('cleanup.report_not_done', count=len(errors)) if errors else '',
+                        lines=self._lines(lines)))
+
+    def info(self, title, message, error=False, lines=()):
+        self._push(dict(kind='error' if error else 'info', title=title, heading=title, body=message,
+                        lines=self._lines(lines)))
+
+    def choose(self, title, heading, note, items, action_key, cancel, then, extras=None):
+        """A tick list. items: dicts with text, detail, size and checked. then(picked indexes) on yes.
+        action_key is translated in the window with the ticked count and size."""
+        self._push(dict(kind='choose', title=title, heading=heading, warning=note, actionKey=action_key,
+                        cancel=cancel, items=list(items)[:self.LINES], lines=[]), then, extras=extras)
+
+    def guide(self, title, heading, subtitle, sections, selected, buttons, extras):
+        """Tabs of text with buttons that keep the guide open. buttons: (key, label) pairs."""
+        self._push(dict(kind='guide', title=title, heading=heading, body=subtitle, sections=list(sections),
+                        selected=selected, buttons=[dict(key=key, label=label) for key, label in buttons],
+                        lines=[]), extras=extras)
+
+    def folders(self, title, groups, buttons, action, then, extras):
+        """Editable folder lists. groups: dicts with key, title, subtitle and paths, changed by extras."""
+        self._push(dict(kind='folders', title=title, heading=title, groups=list(groups), action=action,
+                        buttons=[dict(key=key, label=label) for key, label in buttons], lines=[]),
+                   then, extras=extras)
+
+    def current(self):
+        # A copy: extras change the dialog in place, and the bridge compares snapshots.
+        return copy.deepcopy(self.queue[-1]['dialog']) if self.queue else None
+
+    def _top(self, dialog_id):
+        return self.queue[-1] if self.queue and self.queue[-1]['dialog']['id'] == dialog_id else None
+
+    def answer(self, dialog_id, ok, value=None):
+        """Close the dialog on screen. Yes runs what it asked about; a tick list also gets the ticked rows."""
+        entry = self._top(dialog_id)
+        if entry is None:
+            return
+        dialog = entry['dialog']
+        if ok and dialog['kind'] == 'choose':
+            if (not isinstance(value, list) or len(value) != len(set(value))
+                    or any(type(index) is not int or not 0 <= index < len(dialog['items']) for index in value)):
+                return
+            self.queue.remove(entry)
+            if value and entry['then'] is not None:
+                entry['then'](sorted(value))
+            return
+        if ok and dialog['kind'] == 'folders' and entry['then'] is not None:
+            if entry['then'](dialog) is False:  # not ready yet: the callback said why
+                return
+            self.queue.remove(entry)
+            return
+        self.queue.remove(entry)
+        callback = entry['then'] if ok else entry['on_no']
+        if ok and value == 'alt' and 'alt' in entry['extras']:
+            callback = entry['extras']['alt']
+        if callback is not None:
+            callback()
+
+    def extra(self, dialog_id, key, value=None):
+        """A button inside the dialog that keeps it open, such as Open folder."""
+        entry = self._top(dialog_id)
+        callback = entry['extras'].get(key) if entry is not None and isinstance(key, str) else None
+        if callback is not None:
+            callback(entry['dialog'], value)
+
+
 class Controller:
     def __init__(self, app, desktop, *, first_run=False):
         self.app = app
@@ -55,6 +162,7 @@ class Controller:
         self.measuring = None
         self.refresh_page = None
         self.health = HealthReader()
+        self.dialogs = WebDialogs()
 
     def can_scan(self):
         app = self.app
@@ -106,7 +214,7 @@ class Controller:
                     aiProvider=askai.default_provider(),
                     aiProviders=[[pid, label] for pid, label, _, _ in askai.PROVIDERS],
                     alwaysAdmin=i18n.read_settings().get('always_admin') is True,
-                    minimizeToTray=i18n.read_settings().get(MINIMIZE_TO_TRAY) is True,
+                    tray=TrayMinimizer.enabled(),
                     auto=page.auto_update.get(), fast=app.fast_scan.get(), keep=app.keep_scan_db.get(),
                     baseline=app.auto_baseline.get(), storage=page.storage_var.get(),
                     values=[app.large_threshold.get(), app.threshold.get(), app.days.get()],
@@ -146,13 +254,22 @@ class Controller:
             data = web_management.snapshot(app)
         else:
             data = web_explorer.snapshot(app)
-        return dict(mode=mode, data=data, busy=app.busy_anywhere(), job=app.job,
+        return dict(mode=mode, data=data, busy=app.busy_anywhere(), job=app.job, cleaning=self.cleaning(),
                     measuring=(self.measuring.status.get() or t('label.calculating')) if self.measuring else None,
                     readingHealth=mode == 'dashboard' and data['health']['busy'],
                     status=app.status.get(), locale=i18n.active_locale(), version=self.desktop.VERSION,
                     admin=app.is_admin, update=self.update(), checking=app.update_checking,
-                    aiProvider=askai.default_provider(),
+                    aiProvider=askai.default_provider(), dialog=self.dialogs.current(),
                     theme=i18n.read_settings().get('appearance', 'system') if mode == 'settings' else None)
+
+    def cleaning(self):
+        """What a running cleanup is doing, for a banner every page shows: the button may be far down the page."""
+        app = self.app
+        if not app.cleanup_active:
+            return None
+        page = next((page for page in app.pages.values() if page.busy and page.cleanup_running), None)
+        text = ' · '.join(part for part in (page.status.get(), page.timer.get()) if part) if page else app.status.get()
+        return text or t('label.loading')
 
     def configure(self, name, args):
         app = self.app
@@ -173,8 +290,8 @@ class Controller:
             page.auto_update.set(value)
         elif name == 'alwaysAdmin' and isinstance(value, bool):
             i18n.update_settings(always_admin=value)
-        elif name == 'minimizeToTray' and isinstance(value, bool):
-            i18n.update_settings(**{MINIMIZE_TO_TRAY: value})
+        elif name == 'tray' and isinstance(value, bool):
+            i18n.update_settings(**{TO_TRAY: value})
         elif name == 'aiProvider' and isinstance(value, str) and value in askai.PROVIDER_IDS:
             askai.set_default_provider(value)
         elif name == 'theme' and value in ('system', 'light', 'dark'):
@@ -201,7 +318,13 @@ class Controller:
         import web_management
         app = self.app
         mode = app.active_page
-        if name == 'navigate' and args.get('mode') in self.desktop.PAGE_KEYS | set(self.desktop.modes()):
+        if name == 'dialog.answer':
+            if type(args.get('id')) is int and type(args.get('ok')) is bool:
+                self.dialogs.answer(args['id'], args['ok'], args.get('value'))
+        elif name == 'dialog.extra':
+            if type(args.get('id')) is int:
+                self.dialogs.extra(args['id'], args.get('key'), args.get('value'))
+        elif name == 'navigate' and args.get('mode') in self.desktop.PAGE_KEYS | set(self.desktop.modes()):
             self.home_key = None
             app.show(args['mode'])
         elif name in ('drive', 'scope') and args.get('root') in dict(app.drive_list) and self.can_scan():
@@ -295,6 +418,8 @@ def _controller(pipe, page, scope, first_run):
     errorlog.install(desktop.DATA_DIR, root, desktop.VERSION)
     app = desktop.App(root, desktop.DATA_DIR, start_page=page, start_scope=scope)
     controller = Controller(app, desktop, first_run=first_run)
+    import devpages
+    devpages.web_dialogs = controller.dialogs  # cleanup questions and reports open in the Vue window
     # Native confirmation windows use a transient owner. It must stay mapped.
     root.attributes('-toolwindow', True, '-alpha', 0.0)
     root.deiconify()
@@ -422,12 +547,16 @@ class RendererSuspender:
         self._on_ui_thread(step)
 
 
-MINIMIZE_TO_TRAY = 'minimize_to_tray'
+TO_TRAY = 'to_tray'  # on unless the user turned it off
 
 
 class TrayMinimizer:
-    """With the minimize_to_tray setting on, a minimized window leaves the taskbar and waits as
-    an icon in the notification area; clicking the icon brings it back. Closing still quits.
+    """With the to_tray setting on (the default), minimizing the window or pressing its X button
+    sends it to an icon in the notification area instead of the taskbar; clicking the icon brings
+    it back, and the icon's Exit quits.
+
+    Only the X button hides: Alt+F4, the taskbar's Close window, sign-out and the installer still
+    close the app, so nothing ever has to fight Windows to end it.
 
     Memory is the same either way: the page is suspended on minimize in both cases.
     The icon lives on the window's own WinForms thread, so no extra process or thread is needed.
@@ -444,7 +573,7 @@ class TrayMinimizer:
 
     @staticmethod
     def enabled():
-        return i18n.read_settings().get(MINIMIZE_TO_TRAY) is True
+        return i18n.read_settings().get(TO_TRAY) is not False
 
     def _on_ui_thread(self, step):
         native = getattr(self.window, 'native', None)
@@ -475,8 +604,17 @@ class TrayMinimizer:
         return icon
 
     def on_minimized(self):
-        if not self.enabled():
-            return
+        if self.enabled():
+            self._hide()
+
+    def on_close_button(self):
+        """Called for the window's X button. True when the window went to the tray instead."""
+        if not self.enabled() or getattr(self.window, 'native', None) is None:
+            return False
+        self._hide()
+        return True
+
+    def _hide(self):
         self.was_maximized = self.api._maximized
 
         def step():
@@ -506,6 +644,22 @@ class TrayMinimizer:
         if self.icon is not None:
             self.icon.Visible = False
 
+    def bring_to_front(self):
+        """Show the window from the tray, the taskbar or behind other windows."""
+        def step():
+            native = self.window.native
+            try:
+                from System.Windows.Forms import FormWindowState
+                if self.hidden:
+                    self._show(native)
+                elif native.WindowState == FormWindowState.Minimized:
+                    native.WindowState = FormWindowState.Maximized if self.api._maximized else FormWindowState.Normal
+                native.Activate()
+                ct.windll.user32.SetForegroundWindow(ct.c_void_p(int(native.Handle.ToInt64())))
+            except Exception:
+                errorlog.record(*sys.exc_info())
+        self._on_ui_thread(step)
+
     def restore(self):
         def step():
             if not self.hidden:
@@ -519,7 +673,7 @@ class TrayMinimizer:
     def exit(self):
         # Show the window first: closing may ask about running work in a dialog that belongs to it.
         self.restore()
-        threading.Thread(target=self.api.window_close, name='tray-exit', daemon=True).start()
+        threading.Thread(target=self.api._quit, name='tray-exit', daemon=True).start()
 
     def dispose(self):
         icon, self.icon = self.icon, None
@@ -539,6 +693,7 @@ class Bridge:
         self._closing = False
         self._window = None
         self._on_close = None
+        self._hide_on_close = None  # set by run(): the X button may hide to the tray instead
         self._maximized = False
 
     def _bind_window(self, window, on_close):
@@ -624,6 +779,12 @@ class Bridge:
         return {'maximized': self._maximized}
 
     def window_close(self):
+        """The X button. With the to_tray setting on (the default) the window hides in the notification area."""
+        if self._hide_on_close is not None and self._hide_on_close():
+            return False
+        return self._quit()
+
+    def _quit(self):
         if self._on_close is None:
             return True
         closed = bool(self._on_close())
@@ -693,7 +854,7 @@ def inject_boot_html(html, payload):
     return tag + html
 
 
-def run(page, scope, *, test_profile=None, version=''):
+def run(page, scope, *, test_profile=None, version='', instance=None):
     import webview
     from webview.errors import WebViewException
     index = i18n.resource_path('frontend', 'dist', 'index.html')
@@ -764,6 +925,9 @@ def run(page, scope, *, test_profile=None, version=''):
         suspender.resume()
 
     tray = TrayMinimizer(window, api, i18n.resource_path('assets', 'disk-inspector.ico'))
+    api._hide_on_close = tray.on_close_button
+    if instance is not None:
+        instance.listen(tray.bring_to_front)  # another launch asked for this window
 
     def _on_minimized():
         suspender.suspend()
