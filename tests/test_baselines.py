@@ -8,7 +8,7 @@ import time
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import app
 import engine
@@ -238,6 +238,108 @@ class BaselineTests(unittest.TestCase):
             self.assertEqual(stored.execute('SELECT sum(count) FROM baseline_groups').fetchone()[0], 10,
                              'rows only the dropped scans used are gone')
         stored.close()
+
+    def test_corrupt_v3_group_raises_value_error_instead_of_zlib_error(self):
+        day = int(datetime(2026, 12, 1, 12).timestamp()) * NS
+        history = self.auto_save('s1.sqlite', [('C:\\a.txt', 10), ('C:\\b.txt', 20)], day)
+        now = make_scan(self.directory / 'now.sqlite', [('C:\\a.txt', 15)])
+        self.addCleanup(now.close)
+
+        conn = sqlite3.connect(history)
+        try:
+            conn.execute("UPDATE baseline_groups SET keys = X'DEADBEEF'")
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(ValueError):
+            engine.compare_baseline(now, history, self.cancel)
+
+        conn = sqlite3.connect(history)
+        try:
+            conn.execute('UPDATE baseline_groups SET count = 0')
+            conn.commit()
+        finally:
+            conn.close()
+        with self.assertRaises(ValueError):
+            engine.compare_baseline(now, history, self.cancel)
+
+    def test_v3_root_mismatch_fails_before_unpacking_snapshot(self):
+        day = int(datetime(2026, 12, 1, 12).timestamp()) * NS
+        history = self.auto_save('s1.sqlite', [('C:\\a.txt', 10)], day)
+        other = make_scan(self.directory / 'other.sqlite', [('D:\\a.txt', 10)])
+        other.execute("UPDATE folders SET path = 'D:\\'")
+        other.commit()
+        self.addCleanup(other.close)
+        with patch.object(engine, '_load_snapshot', side_effect=AssertionError('should not unpack')):
+            with self.assertRaises(ValueError):
+                engine.compare_baseline(other, history, self.cancel)
+
+    def test_upgrade_recovers_from_corrupt_loose_file_and_merges_older_loose_scan(self):
+        day1 = int(datetime(2026, 12, 1, 12).timestamp()) * NS
+        day2 = day1 + 86400 * NS
+        day3 = day2 + 86400 * NS
+        scope = engine.scope_hash(['C:\\'])
+        self.auto_save('s2.sqlite', [('C:\\a.txt', 20), ('C:\\b.txt', 200)], day2)
+
+        folder = engine.baselines_dir(self.directory)
+        older = folder / f'auto-{scope}-{day1}.diskscan'
+        s1 = make_scan(self.directory / 's1.sqlite', [('C:\\a.txt', 10), ('C:\\b.txt', 200)])
+        engine.save_baseline(s1, older, self.cancel, day1)
+        s1.close()
+        corrupt = folder / f'auto-{scope}-{day3}.diskscan'
+        corrupt.write_bytes(b'not a sqlite db')
+
+        written = engine.upgrade_baselines(self.directory)
+        self.assertEqual(len(written), 1)
+        self.assertFalse(older.exists())
+        listed = engine.list_baselines(self.directory, ['C:\\'])
+        self.assertEqual([captured for captured, _ in listed], [day2, day1])
+
+        now = make_scan(self.directory / 'now.sqlite', [('C:\\a.txt', 30), ('C:\\b.txt', 200)])
+        self.addCleanup(now.close)
+        self.assertEqual(self.growth(now, listed[0][1]), {'C:\\a.txt': (20, 'grown')})
+        self.assertEqual(self.growth(now, listed[1][1]), {'C:\\a.txt': (10, 'grown')})
+
+    def test_v3_history_size_budget_across_five_scans(self):
+        noon = datetime(2026, 11, 20, 12)
+        file_count = 4000
+        history = None
+        for day in range(engine.BASELINE_KEEP):
+            files = [(f'C:\\dir_{i % 20}\\file_{i}.bin', i + (day if i < 100 else 0)) for i in range(file_count)]
+            history = self.auto_save(f's{day}.sqlite', files, int((noon + timedelta(days=day)).timestamp()) * NS)
+        bytes_per_file = history.stat().st_size / file_count
+        self.assertLess(bytes_per_file, 25, f'v3 history grew to {bytes_per_file:.2f} bytes/file across 5 scans')
+
+
+class PackTests(unittest.TestCase):
+    """_pack reads a cursor in batches into arrays instead of a list of row tuples."""
+
+    def rows(self):
+        keys = sorted({-(2 ** 63), -5, -1, 0, 7, 2 ** 40, 2 ** 63 - 1, *range(1000, 300000, 97)})
+        return [(key, index * 4096) for index, key in enumerate(keys)]
+
+    def test_cursor_packs_the_same_bytes_as_a_list(self):
+        rows = self.rows()
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE t (key INTEGER PRIMARY KEY, size INTEGER)')
+        connection.executemany('INSERT INTO t VALUES (?, ?)', rows)
+        with patch.object(engine, 'PACK_BATCH', 1000):  # several batches
+            packed = engine._pack(connection.execute('SELECT key, size FROM t ORDER BY key'))
+        self.assertEqual(packed, engine._pack(rows))
+        self.assertEqual(list(engine._unpack(*packed)), rows)
+
+    def test_cursor_is_closed_so_its_table_can_be_dropped(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TEMP TABLE t (key INTEGER PRIMARY KEY, size INTEGER)')
+        connection.executemany('INSERT INTO t VALUES (?, ?)', self.rows())
+        engine._pack(connection.execute('SELECT key, size FROM t ORDER BY key'))
+        connection.execute('DROP TABLE t')
+
+    def test_no_rows_packs_to_none(self):
+        connection = sqlite3.connect(':memory:')
+        connection.execute('CREATE TABLE t (key INTEGER PRIMARY KEY, size INTEGER)')
+        self.assertIsNone(engine._pack(connection.execute('SELECT key, size FROM t')))
+        self.assertIsNone(engine._pack([]))
 
 
 class LeftoverSweepTests(unittest.TestCase):

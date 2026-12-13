@@ -712,6 +712,7 @@ class App:
         self.partial = False
         self.baseline_info = self.plan_info = None
         self.baseline_lock = threading.Lock()
+        self.baseline_cancel = threading.Event()
         self.upgrade_lock = threading.Lock()
         self.growth_baselines = []
         self.growth_choice = tk.StringVar()
@@ -1179,7 +1180,12 @@ class App:
                 remove_database(pending)
         self.database = self.pending_database = self.pending_preview = self.session_scan = None
         self.summary_rows = None
-        deleted_count, freed_bytes = purge_scan_databases(self.index_directory)
+        self.baseline_cancel.set()
+        with self.baseline_lock:
+            try:
+                deleted_count, freed_bytes = purge_scan_databases(self.index_directory)
+            finally:
+                self.baseline_cancel.clear()
         self.count = self.total = self.skipped = 0
         self.scan_date = None
         self.partial = False
@@ -2020,9 +2026,11 @@ class App:
 
         def work():
             with self.baseline_lock:
+                if self.baseline_cancel.is_set() or self.closing:
+                    return
                 try:
-                    written = engine.upgrade_baselines(directory)
-                except (OSError, sqlite3.Error, engine.Cancelled):
+                    written = engine.upgrade_baselines(directory, cancel=self.baseline_cancel)
+                except (OSError, sqlite3.Error, ValueError, engine.Cancelled):
                     return
             if written:
                 self.events.put(('auto_baseline_saved', str(written[-1])))
@@ -2125,6 +2133,7 @@ class App:
 
     def destroy(self):
         self.closing = True
+        self.baseline_cancel.set()
         if self.db is not None:
             self.db.close()
         self._close_preview_db(remove_file=True)
@@ -4152,9 +4161,12 @@ class App:
 
         def work():
             with self.baseline_lock:
+                if self.baseline_cancel.is_set() or self.closing:
+                    return
                 try:
-                    saved = engine.auto_save_baseline(db_copy, self.index_directory, scan_date)
-                except (OSError, sqlite3.Error, engine.Cancelled):
+                    saved = engine.auto_save_baseline(db_copy, self.index_directory, scan_date,
+                                                      cancel=self.baseline_cancel)
+                except (OSError, sqlite3.Error, ValueError, engine.Cancelled):
                     return
             if saved is not None:
                 self.events.put(('auto_baseline_saved', str(saved)))

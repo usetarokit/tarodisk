@@ -25,6 +25,9 @@ async function reset() {
         <option v-for="[code,label] in data.languages" :key="code" :value="code">{{label}}</option></select></label>
       <label class="pref">{{t('settings.ai_provider')}}<select :value="data.aiProvider" @change="setting('aiProvider',($event.target as HTMLSelectElement).value)">
         <option v-for="[code,label] in data.aiProviders" :key="code" :value="code">{{label}}</option></select></label>
+      <label class="pref"><span>{{t('web.minimizeToTray')}}<small>{{t('web.minimizeToTrayHint')}}</small></span>
+        <input type="checkbox" role="switch" :checked="data.minimizeToTray" @change="setting('minimizeToTray',!data.minimizeToTray)">
+      </label>
       <label class="pref">{{t('update.auto_check')}}<input type="checkbox" role="switch" :checked="data.auto" @change="setting('auto',!data.auto)"></label>
       <div class="pref"><p class="muted">{{t('update.privacy_note')}}</p><button class="btn" :disabled="state.checking" @click="act('check')">{{t('update.check_now')}}</button></div>
     </section>

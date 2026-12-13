@@ -1,6 +1,11 @@
 {
   "web.alwaysAdmin": "始终以管理员身份运行",
   "web.adminHint": "下次启动时 Windows 会请求授权。取消后以普通权限打开。",
+  "web.minimizeToTray": "最小化时收到右下角托盘",
+  "web.minimizeToTrayHint": "最小化后不占任务栏，点击右下角的图标即可打开。关闭窗口仍会退出程序。",
+  "tray.open": "打开",
+  "tray.exit": "退出",
+  "tray.still_running": "TaroDisk 已收到右下角，点击图标即可打开。",
   "web.quickStart": "正在估算可清理的缓存",
   "web.refreshKinds": "刷新缓存、项目、AI 和游戏",
   "web.library": "应用和模型",

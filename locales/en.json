@@ -1,6 +1,11 @@
 {
   "web.alwaysAdmin": "Always run as administrator",
   "web.adminHint": "Windows will ask for permission on the next launch. Cancel to open with standard permissions.",
+  "web.minimizeToTray": "Minimize to the notification area",
+  "web.minimizeToTrayHint": "When minimized, the app leaves the taskbar; click its icon at the bottom right to open it. Closing the window still quits.",
+  "tray.open": "Open",
+  "tray.exit": "Exit",
+  "tray.still_running": "TaroDisk is in the notification area. Click the icon to open it.",
   "web.quickStart": "Estimating recoverable cache",
   "web.refreshKinds": "Refresh cache, projects, AI and games",
   "web.library": "Apps and models",

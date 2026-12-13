@@ -1,6 +1,11 @@
 {
   "web.alwaysAdmin": "一律以系統管理員身分執行",
   "web.adminHint": "下次啟動時 Windows 會要求授權。取消後以一般權限開啟。",
+  "web.minimizeToTray": "最小化時收到右下角系統匣",
+  "web.minimizeToTrayHint": "最小化後不佔工作列，按右下角的圖示即可開啟。關閉視窗仍會結束程式。",
+  "tray.open": "開啟",
+  "tray.exit": "結束",
+  "tray.still_running": "TaroDisk 收在右下角，按圖示即可開啟。",
   "web.quickStart": "正在估算可清理的快取",
   "web.refreshKinds": "重新整理快取、項目、AI 及遊戲",
   "web.library": "應用程式及模型",

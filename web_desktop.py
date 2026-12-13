@@ -106,6 +106,7 @@ class Controller:
                     aiProvider=askai.default_provider(),
                     aiProviders=[[pid, label] for pid, label, _, _ in askai.PROVIDERS],
                     alwaysAdmin=i18n.read_settings().get('always_admin') is True,
+                    minimizeToTray=i18n.read_settings().get(MINIMIZE_TO_TRAY) is True,
                     auto=page.auto_update.get(), fast=app.fast_scan.get(), keep=app.keep_scan_db.get(),
                     baseline=app.auto_baseline.get(), storage=page.storage_var.get(),
                     values=[app.large_threshold.get(), app.threshold.get(), app.days.get()],
@@ -172,6 +173,8 @@ class Controller:
             page.auto_update.set(value)
         elif name == 'alwaysAdmin' and isinstance(value, bool):
             i18n.update_settings(always_admin=value)
+        elif name == 'minimizeToTray' and isinstance(value, bool):
+            i18n.update_settings(**{MINIMIZE_TO_TRAY: value})
         elif name == 'aiProvider' and isinstance(value, str) and value in askai.PROVIDER_IDS:
             askai.set_default_provider(value)
         elif name == 'theme' and value in ('system', 'light', 'dark'):
@@ -353,6 +356,180 @@ def _configure_frameless_native(native):
         native.MaximizedBounds = Screen.FromControl(native).WorkingArea
     except Exception:
         pass
+
+
+class RendererSuspender:
+    """Suspend the page while the window is minimized, and resume it when the window comes back.
+
+    This is Microsoft's documented way for an app to cut WebView2 memory while it is not seen:
+    TrySuspendAsync pauses the page's scripts and timers (so the snapshot polling stops too)
+    and lowers its memory target. It only works while the control is invisible, so the control
+    is hidden first. Every step is best effort: a failure leaves the page running as before.
+    """
+
+    def __init__(self, window):
+        self.window = window
+        self.suspended = False
+
+    def _on_ui_thread(self, step):
+        native = getattr(self.window, 'native', None)
+        if native is None or sys.platform != 'win32':
+            return
+        try:
+            from System import Action
+            native.BeginInvoke(Action(step))
+        except Exception:
+            pass
+
+    def _view(self):
+        native = getattr(self.window, 'native', None)
+        view = getattr(native, 'webview', None) if native is not None else None
+        core = getattr(view, 'CoreWebView2', None) if view is not None else None
+        return view, core
+
+    def suspend(self):
+        def step():
+            view, core = self._view()
+            if core is None or self.suspended:
+                return
+            try:
+                view.Visible = False
+                core.TrySuspendAsync()
+                self.suspended = True
+            except Exception:
+                try:
+                    view.Visible = True
+                except Exception:
+                    pass
+        self._on_ui_thread(step)
+
+    def resume(self):
+        def step():
+            if not self.suspended:
+                return
+            self.suspended = False
+            view, core = self._view()
+            try:
+                if core is not None:
+                    core.Resume()
+            except Exception:
+                pass
+            try:
+                if view is not None:
+                    view.Visible = True
+            except Exception:
+                pass
+        self._on_ui_thread(step)
+
+
+MINIMIZE_TO_TRAY = 'minimize_to_tray'
+
+
+class TrayMinimizer:
+    """With the minimize_to_tray setting on, a minimized window leaves the taskbar and waits as
+    an icon in the notification area; clicking the icon brings it back. Closing still quits.
+
+    Memory is the same either way: the page is suspended on minimize in both cases.
+    The icon lives on the window's own WinForms thread, so no extra process or thread is needed.
+    """
+
+    def __init__(self, window, api, icon_path):
+        self.window = window
+        self.api = api
+        self.icon_path = icon_path
+        self.icon = None
+        self.hidden = False
+        self.was_maximized = False
+        self.told = False
+
+    @staticmethod
+    def enabled():
+        return i18n.read_settings().get(MINIMIZE_TO_TRAY) is True
+
+    def _on_ui_thread(self, step):
+        native = getattr(self.window, 'native', None)
+        if native is None or sys.platform != 'win32':
+            return
+        try:
+            from System import Action
+            native.BeginInvoke(Action(step))
+        except Exception:
+            pass
+
+    def _build_icon(self):
+        from System.Drawing import Icon
+        from System.Windows.Forms import ContextMenuStrip, MouseButtons, NotifyIcon
+        i18n.init()  # the language may have changed in the settings since the window opened
+        icon = NotifyIcon()
+        icon.Icon = Icon(str(self.icon_path))
+        icon.Text = t('app.title')[:63]
+        menu = ContextMenuStrip()
+        menu.Items.Add(t('tray.open')).Click += lambda *_: self.restore()
+        menu.Items.Add(t('tray.exit')).Click += lambda *_: self.exit()
+        icon.ContextMenuStrip = menu
+
+        def clicked(_, args):
+            if args.Button == MouseButtons.Left:
+                self.restore()
+        icon.MouseClick += clicked
+        return icon
+
+    def on_minimized(self):
+        if not self.enabled():
+            return
+        self.was_maximized = self.api._maximized
+
+        def step():
+            native = self.window.native
+            try:
+                if self.icon is not None:
+                    self.icon.Dispose()
+                self.icon = self._build_icon()
+                self.icon.Visible = True
+                native.Hide()
+                self.hidden = True
+                if not self.told:
+                    from System.Windows.Forms import ToolTipIcon
+                    self.icon.ShowBalloonTip(4000, t('app.title'), t('tray.still_running'), ToolTipIcon.Info)
+                    self.told = True
+            except Exception:
+                errorlog.record(*sys.exc_info())
+                self._show(native)
+        self._on_ui_thread(step)
+
+    def _show(self, native):
+        from System.Windows.Forms import FormWindowState
+        native.Show()
+        native.WindowState = FormWindowState.Maximized if self.was_maximized else FormWindowState.Normal
+        native.Activate()
+        self.hidden = False
+        if self.icon is not None:
+            self.icon.Visible = False
+
+    def restore(self):
+        def step():
+            if not self.hidden:
+                return
+            try:
+                self._show(self.window.native)
+            except Exception:
+                errorlog.record(*sys.exc_info())
+        self._on_ui_thread(step)
+
+    def exit(self):
+        # Show the window first: closing may ask about running work in a dialog that belongs to it.
+        self.restore()
+        threading.Thread(target=self.api.window_close, name='tray-exit', daemon=True).start()
+
+    def dispose(self):
+        icon, self.icon = self.icon, None
+        if icon is None:
+            return
+        try:
+            icon.Visible = False
+            icon.Dispose()
+        except Exception:
+            pass
 
 
 class Bridge:
@@ -576,8 +753,26 @@ def run(page, scope, *, test_profile=None, version=''):
     # The legacy MSHTML fallback cannot run this Vue bundle.
     window.events.initialized += lambda renderer: renderer == 'edgechromium'
     window.events.shown += _on_shown
-    window.events.maximized += lambda: api._set_maximized(True)
-    window.events.restored += lambda: api._set_maximized(False)
+    suspender = RendererSuspender(window)
+
+    def _on_maximized():
+        api._set_maximized(True)
+        suspender.resume()  # a window minimized while maximized comes back maximized, not restored
+
+    def _on_restored():
+        api._set_maximized(False)
+        suspender.resume()
+
+    tray = TrayMinimizer(window, api, i18n.resource_path('assets', 'disk-inspector.ico'))
+
+    def _on_minimized():
+        suspender.suspend()
+        tray.on_minimized()
+
+    window.events.maximized += _on_maximized
+    window.events.restored += _on_restored
+    window.events.minimized += _on_minimized
+    window.events.closed += tray.dispose  # never leave a dead icon behind in the notification area
     window.events.closing += close
     process.start()
     child.close()

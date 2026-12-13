@@ -1,6 +1,11 @@
 {
   "web.alwaysAdmin": "Ejecutar siempre como administrador",
   "web.adminHint": "Windows pedirá permiso al iniciar de nuevo. Si cancelas, se abrirá con permisos normales.",
+  "web.minimizeToTray": "Minimizar al área de notificación",
+  "web.minimizeToTrayHint": "Al minimizar, la app sale de la barra de tareas; haz clic en su icono abajo a la derecha para abrirla. Cerrar la ventana sigue cerrando la app.",
+  "tray.open": "Abrir",
+  "tray.exit": "Salir",
+  "tray.still_running": "TaroDisk está en el área de notificación. Haz clic en el icono para abrirlo.",
   "web.quickStart": "Calculando la caché recuperable",
   "web.refreshKinds": "Actualizar caché, proyectos, IA y juegos",
   "web.library": "Aplicaciones y modelos",

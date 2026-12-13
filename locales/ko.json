@@ -1,6 +1,11 @@
 {
   "web.alwaysAdmin": "항상 관리자 권한으로 실행",
   "web.adminHint": "다음 실행 시 Windows에서 권한을 요청합니다. 취소하면 일반 권한으로 열립니다.",
+  "web.minimizeToTray": "최소화하면 알림 영역으로 보내기",
+  "web.minimizeToTrayHint": "최소화하면 작업 표시줄에서 사라지고, 오른쪽 아래 아이콘을 클릭하면 열립니다. 창을 닫으면 종료됩니다.",
+  "tray.open": "열기",
+  "tray.exit": "종료",
+  "tray.still_running": "TaroDisk가 알림 영역에 있습니다. 아이콘을 클릭하면 열립니다.",
   "web.quickStart": "정리 가능한 캐시 계산 중",
   "web.refreshKinds": "캐시, 프로젝트, AI 및 게임 새로 고침",
   "web.library": "앱 및 모델",

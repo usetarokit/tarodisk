@@ -1,6 +1,11 @@
 {
   "web.alwaysAdmin": "常に管理者として実行",
   "web.adminHint": "次回起動時に Windows が許可を求めます。キャンセルすると通常の権限で開きます。",
+  "web.minimizeToTray": "最小化したら通知領域に格納",
+  "web.minimizeToTrayHint": "最小化するとタスクバーから消え、右下のアイコンをクリックすると開きます。ウィンドウを閉じると終了します。",
+  "tray.open": "開く",
+  "tray.exit": "終了",
+  "tray.still_running": "TaroDisk は通知領域にあります。アイコンをクリックすると開きます。",
   "web.quickStart": "削除できるキャッシュを計算中",
   "web.refreshKinds": "キャッシュ、プロジェクト、AI、ゲームを更新",
   "web.library": "アプリとモデル",
