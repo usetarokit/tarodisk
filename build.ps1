@@ -37,14 +37,19 @@ if (-not $InnoCompiler) {
     $InnoCompiler = (Get-Command iscc -ErrorAction SilentlyContinue).Source
 }
 if (-not $InnoCompiler) {
-    $InnoCompiler = @(
-        [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
+    $innoRoots = @(
         $env:ProgramFiles
+        [Environment]::GetEnvironmentVariable('ProgramFiles(x86)')
         (Join-Path $env:LOCALAPPDATA 'Programs')
-    ) | Where-Object { $_ } | ForEach-Object { Join-Path $_ 'Inno Setup 6\ISCC.exe' } |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    ) | Where-Object { $_ }
+    $InnoCompiler = foreach ($subPath in @('Inno Setup 7\ISCC.exe', 'Inno Setup 6\ISCC.exe')) {
+        foreach ($root in $innoRoots) {
+            Join-Path $root $subPath
+        }
+    }
+    $InnoCompiler = $InnoCompiler | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
 }
-if ($RequireInstaller -and -not $InnoCompiler) { throw 'Inno Setup 6 compiler not found.' }
+if ($RequireInstaller -and -not $InnoCompiler) { throw 'Inno Setup compiler not found.' }
 
 Write-Host "Building TaroKit Disk Inspector $version"
 $cargoCmd = Get-Command cargo -ErrorAction SilentlyContinue

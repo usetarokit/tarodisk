@@ -1,4 +1,4 @@
-; Inno Setup 6 script for TaroKit Disk Inspector
+; Inno Setup 7 script for TaroKit Disk Inspector
 ; IMPORTANT: Never change AppId so version upgrades cleanly replace previous versions
 ; while preserving user data in %LOCALAPPDATA%\TaroKit\DiskInspector.
 

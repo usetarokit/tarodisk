@@ -71,7 +71,7 @@ Quick Clean previews the actual cache roots and cleans only the files recorded b
 
 ### Build from source
 
-Use Windows x64 Python 3.12 and Node.js 22. Run the resulting executable with `--web-smoke-test` to check Vue dashboard rendering using a temporary profile. The Windows workflow builds with Python 3.12.10, hash-locked dependencies, and Inno Setup 6.6.1. From the source directory, run:
+Use Windows x64 Python 3.12 and Node.js 22. Run the resulting executable with `--web-smoke-test` to check Vue dashboard rendering using a temporary profile. The Windows workflow builds with Python 3.12.10, hash-locked dependencies, and Inno Setup 7.1.1. From the source directory, run:
 
 ```powershell
 py -3.12 -m venv .venv
@@ -179,7 +179,7 @@ Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.6.exe" -Argumen
 
 主介面使用 pywebview（WebView2）與 Vue 3、TypeScript。Tk 控制器與原生對話框在獨立程序中運作。尚未建置前端時會開啟傳統介面，也可以用 `py -3.12 app.py --classic` 開啟。背景掃描透過事件佇列回報進度。`engine.py` 將檔案資訊寫入 SQLite，`ntfs.py` 提供 NTFS 快速掃描。`cleaners.py` 管理已知清理項目與方法，`verdict.py` 提供判斷原因。程式會依專案標記辨識開發產物，並比對 ComfyUI 工作流內的模型引用。
 
-如要自行建置，請使用 Windows x64 版 Python 3.12 和 Node.js 22。建置後可在執行檔加上 `--web-smoke-test`，使用暫存設定驗證 Vue 儀表板能否顯示。Windows CI 固定使用 Python 3.12.10、具 SHA-256 雜湊鎖定的相依套件及 Inno Setup 6.6.1。在專案根目錄執行：
+如要自行建置，請使用 Windows x64 版 Python 3.12 和 Node.js 22。建置後可在執行檔加上 `--web-smoke-test`，使用暫存設定驗證 Vue 儀表板能否顯示。Windows CI 固定使用 Python 3.12.10、具 SHA-256 雜湊鎖定的相依套件及 Inno Setup 7.1.1。在專案根目錄執行：
 
 ```powershell
 py -3.12 -m venv .venv
