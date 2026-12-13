@@ -4,17 +4,22 @@ import ctypes as ct
 import hashlib
 import json
 import os
+import operator
 import queue
+import shutil
 import sqlite3
 import stat
+import sys
 import threading
 import time
+import zlib
+from array import array
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from ctypes import wintypes as wt
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
-from itertools import groupby
+from itertools import accumulate, groupby
 from pathlib import Path
 
 try:
@@ -961,9 +966,19 @@ def scan_roots(connection):
 
 BASELINE_KEEP = 5
 # Version 1 stored every full path (larger than the scan itself); version 2 stores an
-# 8-byte key per path. Both are read, so baselines exported by older versions still work.
+# 8-byte key per path. Version 3 is the automatic history: every kept scan of one scope in
+# a single file, where a file whose size did not change between scans is stored once.
+# All are read, so baselines exported by older versions still work.
 BASELINE_VERSION = 2
-BASELINE_VERSIONS = (1, 2)
+HISTORY_VERSION = 3
+BASELINE_VERSIONS = (1, 2, 3)
+
+
+@dataclass(frozen=True)
+class Snapshot:
+    """One scan inside a baseline history file; equal by scan time, as the file is rewritten."""
+    path: Path = field(compare=False)
+    captured: int
 
 
 def path_key(path):
@@ -981,36 +996,86 @@ def baselines_dir(directory):
     return Path(directory) / 'baselines'
 
 
-def list_baselines(directory, roots, exclude_date=None):
-    """Return [(captured_ns, Path), ...] newest-first for matching scan roots."""
-    if not roots:
-        return []
-    folder = baselines_dir(directory)
-    if not folder.is_dir():
-        return []
-    prefix = f'auto-{scope_hash(roots)}-'
+def _stamp(path):
+    try:
+        return int(path.stem.rsplit('-', 1)[1])
+    except (IndexError, ValueError):
+        return -1
+
+
+def history_files(folder, scope):
+    """History files of one scope, newest first. Normally one; an older one stays only
+    while it was open elsewhere when a newer one replaced it."""
+    return sorted(Path(folder).glob(f'history-{scope}-*.diskscan'), key=_stamp, reverse=True)
+
+
+def _loose_baselines(folder, scope):
+    """[(captured, Path)] of single-scan automatic baselines written by versions up to 0.3.6."""
     found = []
-    for path in folder.glob(f'{prefix}*.diskscan'):
+    for path in Path(folder).glob(f'auto-{scope}-*.diskscan'):
         connection = None
         try:
             connection = connect(path.resolve().as_uri() + '?mode=ro')
             meta = connection.execute('SELECT version, captured FROM baseline_meta LIMIT 1').fetchone()
-            if not meta or meta['version'] not in BASELINE_VERSIONS:
-                continue
-            captured = meta['captured']
-            if exclude_date is not None and captured == exclude_date:
-                continue
-            found.append((captured, path))
+            if meta and meta['version'] in (1, 2):
+                found.append((meta['captured'], path))
         except (OSError, sqlite3.Error):
             continue
         finally:
             if connection is not None:
                 connection.close()
-    found.sort(key=lambda item: item[0], reverse=True)
     return found
 
 
+def _history_snapshots(path):
+    connection = connect(Path(path).resolve().as_uri() + '?mode=ro')
+    try:
+        return [row[0] for row in connection.execute('SELECT captured FROM baseline_snapshots ORDER BY id')]
+    finally:
+        connection.close()
+
+
+def list_baselines(directory, roots, exclude_date=None):
+    """Return [(captured_ns, source), ...] newest-first for matching scan roots.
+
+    A source is a Snapshot in the history file or the Path of an older single-scan file;
+    compare_baseline takes either.
+    """
+    if not roots:
+        return []
+    folder = baselines_dir(directory)
+    if not folder.is_dir():
+        return []
+    scope = scope_hash(roots)
+    found = {}
+    for history in history_files(folder, scope):
+        try:
+            for captured in _history_snapshots(history):
+                found.setdefault(captured, Snapshot(history, captured))
+            break
+        except (OSError, sqlite3.Error):
+            continue
+    for captured, path in _loose_baselines(folder, scope):
+        found.setdefault(captured, path)
+    return sorted(((captured, source) for captured, source in found.items() if captured != exclude_date),
+                  key=lambda item: item[0], reverse=True)
+
+
+def _days_to_keep(captured_values, keep):
+    """Keep the newest scan of each day, for the last `keep` days that have one: five scans
+    in one afternoon would otherwise push out last week, which is what growth is about."""
+    days, kept = set(), set()
+    for captured in sorted(captured_values, reverse=True):
+        day = datetime.fromtimestamp(captured / 1e9).date()
+        if day not in days and len(days) < keep:
+            days.add(day)
+            kept.add(captured)
+    return kept
+
+
 def prune_baselines(directory, roots, keep=BASELINE_KEEP):
+    """Remove leftovers: temp files, replaced history files and single-scan baselines that
+    the history already holds or that are past the days kept."""
     folder = baselines_dir(directory)
     if not folder.is_dir():
         return
@@ -1019,18 +1084,173 @@ def prune_baselines(directory, roots, keep=BASELINE_KEEP):
             temp.unlink(missing_ok=True)
         except OSError:
             pass
-    # Keep the newest scan of each day, for the last `keep` days that have one: five scans
-    # in one afternoon would otherwise push out last week, which is what growth is about.
-    days = set()
-    for captured, old_path in list_baselines(directory, roots):
-        day = datetime.fromtimestamp(captured / 1e9).date()
-        if day not in days and len(days) < keep:
-            days.add(day)
-            continue
+    if not roots:
+        return
+    scope = scope_hash(roots)
+    stale = history_files(folder, scope)[1:]
+    for old in stale:
         try:
-            old_path.unlink(missing_ok=True)
+            old.unlink(missing_ok=True)
         except OSError:
-            pass
+            pass  # open in a comparison right now; removed next time
+    entries = list_baselines(directory, roots)
+    kept = _days_to_keep([captured for captured, _ in entries], keep)
+    in_history = {captured for captured, source in entries if isinstance(source, Snapshot)}
+    for captured, path in _loose_baselines(folder, scope):
+        if captured in in_history or captured not in kept:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def _scan_keys(connection, cancel):
+    """Batches of (path key, size) for every file of a scan database."""
+    if is_normalized(connection):
+        folders = {fid: (path if path.endswith(('\\', '/')) else path + '\\')
+                   for fid, path in connection.execute('SELECT id, path FROM folders_raw')}
+        source = connection.execute('SELECT folder_id, name, size FROM files_raw')
+        while batch := source.fetchmany(8192):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled
+            # Two paths sharing a 64-bit key is about a one-in-ten-million chance per scan; the
+            # first one wins and the other shows as new, which only affects the growth list.
+            yield [(path_key(folders[fid] + name), size) for fid, name, size in batch if fid in folders]
+    else:
+        source = connection.execute('SELECT path, size FROM files')
+        while batch := source.fetchmany(8192):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled
+            yield [(path_key(path), size) for path, size in batch]
+
+
+def _baseline_keys(path, cancel):
+    """Batches of (path key, size) from a single-scan baseline of version 1 or 2."""
+    connection = connect(Path(path).resolve().as_uri() + '?mode=ro')
+    try:
+        version = connection.execute('SELECT version FROM baseline_meta LIMIT 1').fetchone()[0]
+        column = 'path' if version == 1 else 'key'
+        source = connection.execute(f'SELECT {column}, size FROM baseline_files')
+        while batch := source.fetchmany(8192):
+            if cancel is not None and cancel.is_set():
+                raise Cancelled
+            yield [(path_key(key) if version == 1 else key, size) for key, size in batch]
+    finally:
+        connection.close()
+
+
+def _shuffle(values):
+    """Bytes of an array, grouped by byte position: the high bytes of small numbers are all
+    zero, so they end up together and compress to almost nothing."""
+    if sys.byteorder == 'big':
+        values.byteswap()
+    raw = values.tobytes()
+    width = values.itemsize
+    return zlib.compress(b''.join(raw[i::width] for i in range(width)), 6)
+
+
+def _unshuffle(data, count, typecode):
+    values = array(typecode)
+    width = values.itemsize
+    data = zlib.decompress(data)
+    raw = bytearray(count * width)
+    for i in range(width):
+        raw[i::width] = data[i * count:(i + 1) * count]
+    values.frombytes(bytes(raw))
+    if sys.byteorder == 'big':
+        values.byteswap()
+    return values
+
+
+def _pack(rows):
+    """(count, first key, keys, sizes) for rows of (key, size) in key order. Keys are random
+    64-bit numbers, so sorted they are stored as the gap to the previous one (about 5.4
+    bytes each at 2.4 million files) instead of 8 bytes."""
+    keys, sizes = zip(*rows)
+    gaps = array('Q', map(operator.sub, keys[1:], keys))
+    return len(keys), keys[0], _shuffle(gaps), _shuffle(array('q', sizes))
+
+
+def _unpack(count, first, keys, sizes):
+    """Rows of (key, size) back from _pack."""
+    return zip(accumulate(_unshuffle(keys, count - 1, 'Q'), initial=first), _unshuffle(sizes, count, 'q'))
+
+
+def _create_history(history, roots):
+    history.executescript(f'''
+        CREATE TABLE baseline_meta (version INTEGER, captured INTEGER);
+        CREATE TABLE baseline_roots (path TEXT PRIMARY KEY);
+        CREATE TABLE baseline_snapshots (id INTEGER PRIMARY KEY, captured INTEGER NOT NULL UNIQUE);
+        -- Files of the same path and size in snapshots `since` through `until` (NULL: still in the
+        -- newest), packed by _pack. A file that did not change between scans is stored once.
+        -- A snapshot is every group whose range holds it.
+        CREATE TABLE baseline_groups (since INTEGER NOT NULL, until INTEGER, count INTEGER NOT NULL,
+                                      first INTEGER NOT NULL, keys BLOB NOT NULL, sizes BLOB NOT NULL);
+        INSERT INTO baseline_meta VALUES ({HISTORY_VERSION}, 0);
+    ''')
+    history.executemany('INSERT INTO baseline_roots VALUES (?)', ((path,) for path in roots))
+
+
+def _add_group(history, since, until, rows):
+    if rows:
+        history.execute('INSERT INTO baseline_groups VALUES (?, ?, ?, ?, ?, ?)', (since, until, *_pack(rows)))
+
+
+def _append_snapshot(history, captured, batches):
+    """Add one scan to the history, keeping files unchanged since the newest snapshot as they are."""
+    previous = history.execute('SELECT max(id) FROM baseline_snapshots').fetchone()[0]
+    current = (previous or 0) + 1
+    history.executescript('''
+        CREATE TEMP TABLE scan_now (key INTEGER PRIMARY KEY, size INTEGER NOT NULL);
+        CREATE TEMP TABLE open_now (key INTEGER PRIMARY KEY, size INTEGER NOT NULL, since INTEGER NOT NULL);
+    ''')
+    try:
+        for batch in batches:
+            history.executemany('INSERT OR IGNORE INTO scan_now VALUES (?, ?)', batch)
+        groups = history.execute('SELECT rowid, since, count, first, keys, sizes FROM baseline_groups '
+                                 'WHERE until IS NULL').fetchall()
+        for _, since, *packed in groups:
+            history.executemany(f'INSERT OR IGNORE INTO open_now VALUES (?, ?, {int(since)})', _unpack(*packed))
+        # Each open group splits into the files that are unchanged now and those that ended with
+        # the previous snapshot; the rest of the scan is new.
+        history.executemany('DELETE FROM baseline_groups WHERE rowid = ?', ((group[0],) for group in groups))
+        same = 'EXISTS (SELECT 1 FROM scan_now n WHERE n.key = o.key AND n.size = o.size)'
+        for since in sorted({group[1] for group in groups}):
+            for until, test in ((None, same), (previous, f'NOT {same}')):
+                _add_group(history, since, until, history.execute(
+                    f'SELECT o.key, o.size FROM open_now o WHERE o.since = ? AND {test} ORDER BY o.key', (since,)).fetchall())
+        _add_group(history, current, None, history.execute('''
+            SELECT n.key, n.size FROM scan_now n WHERE NOT EXISTS (
+                SELECT 1 FROM open_now o WHERE o.key = n.key AND o.size = n.size) ORDER BY n.key
+        ''').fetchall())
+        history.execute('INSERT INTO baseline_snapshots VALUES (?, ?)', (current, captured))
+        history.execute('UPDATE baseline_meta SET captured = ?', (captured,))
+    finally:
+        history.executescript('DROP TABLE scan_now; DROP TABLE open_now;')
+
+
+def _prune_history(history, keep):
+    snapshots = dict(history.execute('SELECT captured, id FROM baseline_snapshots').fetchall())
+    kept = _days_to_keep(snapshots, keep)
+    dropped = [snapshots[captured] for captured in snapshots if captured not in kept]
+    if not dropped:
+        return
+    history.executemany('DELETE FROM baseline_snapshots WHERE id = ?', ((sid,) for sid in dropped))
+    history.execute('''
+        DELETE FROM baseline_groups WHERE NOT EXISTS (
+            SELECT 1 FROM baseline_snapshots s WHERE s.id >= since AND s.id <= coalesce(until, s.id))
+    ''')
+
+
+def _load_snapshot(connection, sid, cancel):
+    """Unpack snapshot `sid` of the attached history into temp.baseline_now(key, size)."""
+    connection.execute('CREATE TEMP TABLE baseline_now (key INTEGER PRIMARY KEY, size INTEGER NOT NULL)')
+    groups = connection.execute('SELECT count, first, keys, sizes FROM previous.baseline_groups '
+                                'WHERE since <= ? AND coalesce(until, ?) >= ?', (sid, sid, sid))
+    for packed in groups.fetchall():
+        if cancel.is_set():
+            raise Cancelled
+        connection.executemany('INSERT OR IGNORE INTO temp.baseline_now VALUES (?, ?)', _unpack(*packed))
 
 
 TREND_DEPTH = 4  # scan root plus three folder levels, e.g. C:\Users\name\Downloads
@@ -1097,8 +1317,73 @@ def save_trend_summary(connection, directory, scan_date):
     return target
 
 
-def auto_save_baseline(db_path, directory, scan_date, cancel=None):
-    """Persist a compact baseline snapshot for a completed scan, keeping the latest N per scope."""
+def _extend_history(directory, roots, scan_date=None, scan_keys=None, cancel=None, keep=BASELINE_KEEP):
+    """Add single-scan baselines of 0.3.6 and earlier, oldest first, then the scan if one is
+    given, to the history of the scope. Returns the history file, or None if there is none.
+
+    The history is written to a new file that replaces the old one, so a comparison reading
+    the old file at the same time is never disturbed and a cancelled save changes nothing.
+    """
+    folder = baselines_dir(directory)
+    folder.mkdir(parents=True, exist_ok=True)
+    scope = scope_hash(roots)
+    existing, snapshots = None, []
+    for candidate in history_files(folder, scope):
+        try:
+            existing, snapshots = candidate, _history_snapshots(candidate)
+            break
+        except (OSError, sqlite3.Error):
+            continue
+    newest = snapshots[-1] if snapshots else -1
+    if scan_date is not None and newest >= scan_date:
+        return existing  # this scan (or a newer one) is already in
+    loose = [(captured, path) for captured, path in sorted(_loose_baselines(folder, scope))
+             if newest < captured and (scan_date is None or captured < scan_date)]
+    if scan_date is None and not loose:
+        prune_baselines(directory, roots, keep)
+        return existing
+    stamp = scan_date if scan_date is not None else loose[-1][0]
+    target = folder / f'history-{scope}-{stamp}.diskscan'
+    temp = folder / f'history-{scope}-{stamp}.tmp'
+    try:
+        if existing is not None:
+            shutil.copyfile(existing, temp)
+        history = connect(temp)
+        try:
+            # The file is private until it replaces the old one, so no journal is needed. The
+            # scan's keys go to a temp table in random order: with a small temp cache that alone
+            # took three times as long as the rest of the save.
+            history.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-262144; '
+                                  'PRAGMA temp_store=MEMORY; PRAGMA temp.cache_size=-262144;')
+            if existing is None:
+                _create_history(history, roots)
+            for captured, path in loose:
+                _append_snapshot(history, captured, _baseline_keys(path, cancel))
+            if scan_date is not None:
+                _append_snapshot(history, scan_date, scan_keys)
+            _prune_history(history, keep)
+            history.commit()
+            free, pages = (history.execute(f'PRAGMA {name}').fetchone()[0] for name in ('freelist_count', 'page_count'))
+            if free * 4 > pages:
+                history.execute('VACUUM')
+        finally:
+            history.close()
+        if cancel is not None and cancel.is_set():
+            raise Cancelled
+        os.replace(temp, target)
+    finally:
+        temp.unlink(missing_ok=True)
+    for _, old in loose:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            pass
+    prune_baselines(directory, roots, keep)
+    return target
+
+
+def auto_save_baseline(db_path, directory, scan_date, cancel=None, keep=BASELINE_KEEP):
+    """Add a completed scan to the baseline history of its scope, keeping the latest N days."""
     if not db_path or not Path(db_path).is_file() or not scan_date:
         return None
     connection = connect(Path(db_path).resolve().as_uri() + '?mode=ro')
@@ -1110,26 +1395,44 @@ def auto_save_baseline(db_path, directory, scan_date, cancel=None):
             save_trend_summary(connection, directory, scan_date)
         except (OSError, sqlite3.Error):
             pass  # the trend is optional; the baseline below must still be saved
-        folder = baselines_dir(directory)
-        folder.mkdir(parents=True, exist_ok=True)
-        target = folder / f'auto-{scope_hash(roots)}-{scan_date}.diskscan'
-        if target.is_file():
-            return target
-        temp = folder / f'auto-{scope_hash(roots)}-{scan_date}.tmp'
-        try:
-            save_baseline(connection, temp, cancel, scan_date)
-            if cancel is not None and cancel.is_set():
-                raise Cancelled
-            os.replace(temp, target)
-        finally:
-            temp.unlink(missing_ok=True)
-        prune_baselines(directory, roots)
-        return target
+        return _extend_history(directory, roots, scan_date, _scan_keys(connection, cancel), cancel, keep)
     finally:
         connection.close()
 
 
+def upgrade_baselines(directory, cancel=None, keep=BASELINE_KEEP):
+    """Move the single-scan baselines of 0.3.6 and earlier into the history of every scope,
+    including scopes that are never scanned again. Returns the history files written."""
+    folder = baselines_dir(directory)
+    if not folder.is_dir():
+        return []
+    scopes = {}
+    for path in folder.glob('auto-*-*.diskscan'):
+        scopes.setdefault(path.stem.split('-')[1], path)
+    written = []
+    for scope, sample in sorted(scopes.items()):
+        if cancel is not None and cancel.is_set():
+            raise Cancelled
+        connection = None
+        try:
+            connection = connect(sample.resolve().as_uri() + '?mode=ro')
+            roots = [row[0] for row in connection.execute('SELECT path FROM baseline_roots ORDER BY path')]
+        except (OSError, sqlite3.Error):
+            continue
+        finally:
+            if connection is not None:
+                connection.close()
+        if not roots or scope_hash(roots) != scope:
+            continue
+        before = history_files(folder, scope)[:1]
+        target = _extend_history(directory, roots, cancel=cancel, keep=keep)
+        if target is not None and [target] != before:
+            written.append(target)
+    return written
+
+
 def save_baseline(connection, destination, cancel, scan_date):
+    """Export one scan as a single-scan baseline file (version 2) to compare on any PC."""
     baseline = connect(destination)
     try:
         # Keys arrive in random order; with the whole table in cache the inserts never touch
@@ -1142,38 +1445,43 @@ def save_baseline(connection, destination, cancel, scan_date):
         ''')
         baseline.execute('INSERT INTO baseline_meta VALUES (?, ?)', (BASELINE_VERSION, scan_date))
         baseline.executemany('INSERT INTO baseline_roots VALUES (?)', ((path,) for path in scan_roots(connection)))
-        if is_normalized(connection):
-            folders = {fid: (path if path.endswith(('\\', '/')) else path + '\\')
-                       for fid, path in connection.execute('SELECT id, path FROM folders_raw')}
-            source = connection.execute('SELECT folder_id, name, size FROM files_raw')
-            while batch := source.fetchmany(8192):
-                if cancel is not None and cancel.is_set():
-                    raise Cancelled
-                # Two paths sharing a 64-bit key is about a one-in-ten-million chance per scan; the
-                # first one wins and the other shows as new, which only affects the growth list.
-                baseline.executemany(
-                    'INSERT OR IGNORE INTO baseline_files VALUES (?,?)',
-                    [(path_key(folders[fid] + name), size) for fid, name, size in batch if fid in folders],
-                )
-        else:
-            source = connection.execute('SELECT path, size FROM files')
-            while batch := source.fetchmany(8192):
-                if cancel is not None and cancel.is_set():
-                    raise Cancelled
-                baseline.executemany('INSERT OR IGNORE INTO baseline_files VALUES (?,?)',
-                                     [(path_key(path), size) for path, size in batch])
+        for batch in _scan_keys(connection, cancel):
+            baseline.executemany('INSERT OR IGNORE INTO baseline_files VALUES (?,?)', batch)
         baseline.commit()
     finally:
         baseline.close()
 
 
+def _history_now(snapshot):
+    """The history file holding a snapshot, even if a newer save has replaced the listed one."""
+    if snapshot.path.is_file():
+        return snapshot.path
+    scope = snapshot.path.stem.rsplit('-', 1)[0].removeprefix('history-')
+    newer = history_files(snapshot.path.parent, scope)
+    return newer[0] if newer else snapshot.path
+
+
 def compare_baseline(connection, path, cancel):
+    wanted = None
+    if isinstance(path, Snapshot):
+        wanted, path = path.captured, _history_now(path)
     connection.execute('ATTACH DATABASE ? AS previous', (Path(path).resolve().as_uri() + '?mode=ro',))
     connection.set_progress_handler(cancel.is_set, 10_000)
     try:
         meta = connection.execute('SELECT version, captured FROM previous.baseline_meta LIMIT 1').fetchone()
         if not meta or meta['version'] not in BASELINE_VERSIONS:
             raise ValueError(t('engine.err.baseline_version'))
+        captured, table = meta['captured'], 'previous.baseline_files b'
+        if meta['version'] == HISTORY_VERSION:
+            if wanted is None:  # a history file picked by hand: compare with its newest scan
+                row = connection.execute('SELECT id, captured FROM previous.baseline_snapshots ORDER BY id DESC LIMIT 1').fetchone()
+            else:
+                row = connection.execute('SELECT id, captured FROM previous.baseline_snapshots WHERE captured = ?', (wanted,)).fetchone()
+            if row is None:
+                raise ValueError(t('engine.err.baseline_version'))
+            captured, table = row['captured'], 'temp.baseline_now b'
+            connection.execute('PRAGMA temp.cache_size=-131072')
+            _load_snapshot(connection, row['id'], cancel)
         roots = [row['path'] for row in connection.execute('SELECT path FROM previous.baseline_roots ORDER BY path')]
         if roots != scan_roots(connection):
             raise ValueError(t('engine.err.baseline_roots'))
@@ -1193,7 +1501,7 @@ def compare_baseline(connection, path, cancel):
                            CASE WHEN {found} IS NULL THEN 'new' WHEN r.size > b.size THEN 'grown' ELSE 'shrunk' END
                     FROM files_raw r
                     JOIN folders_raw d ON d.id = r.folder_id
-                    LEFT JOIN previous.baseline_files b ON {match}
+                    LEFT JOIN {table} ON {match}
                     WHERE {found} IS NULL OR b.size != r.size
                 ''')
                 count, grown, smaller = connection.execute('''
@@ -1205,26 +1513,27 @@ def compare_baseline(connection, path, cancel):
             else:
                 connection.create_function('path_key', 1, path_key, deterministic=True)
                 connection.execute('PRAGMA previous.cache_size=-131072')  # lookups go in random key order
-                match, found = 'b.key = path_key(f.path)', 'b.key'
+                match, found = f'b.key = path_key(f.path)', 'b.key'
             with connection:
                 connection.execute('DELETE FROM growth')
                 connection.execute(f'''
                     INSERT INTO growth
                     SELECT f.id, coalesce(b.size, 0), f.size - coalesce(b.size, 0),
                            CASE WHEN {found} IS NULL THEN 'new' WHEN f.size > b.size THEN 'grown' ELSE 'shrunk' END
-                    FROM files f LEFT JOIN previous.baseline_files b ON {match}
+                    FROM files f LEFT JOIN {table} ON {match}
                     WHERE {found} IS NULL OR b.size != f.size
                 ''')
                 count, grown, smaller = connection.execute('''
                     SELECT count(*), coalesce(sum(max(delta, 0)), 0), coalesce(sum(min(delta, 0)), 0) FROM growth
                 ''').fetchone()
-        return meta['captured'], count, grown, smaller
+        return captured, count, grown, smaller
     except sqlite3.Error as error:
         if cancel.is_set():
             raise Cancelled from error
         raise ValueError(t('engine.err.baseline_read', error=error)) from error
     finally:
         connection.set_progress_handler(None, 0)
+        connection.execute('DROP TABLE IF EXISTS temp.baseline_now')
         connection.execute('DETACH DATABASE previous')
 
 

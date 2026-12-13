@@ -2000,7 +2000,7 @@ class App:
         state = t('status.partial_tag') if self.partial else ''
         self.status.set(t('status.restored_scan', when=when, state=state, scope=self.scan_scope))
         self.update_cards()
-        if not self.partial and self.scan_date:
+        if not self.partial and self.scan_date and self._auto_baseline_enabled():
             self.schedule_auto_baseline(self.database, self.scan_date)
         if user_version < engine.SCHEMA_VERSION:
             self.schedule_db_upgrade(self.database)
@@ -2011,6 +2011,23 @@ class App:
         keep = meta['database'] if meta else None
         directory = self.index_directory
         threading.Thread(target=lambda: sweep_leftover_scans(directory, keep), daemon=True).start()
+        self.upgrade_old_baselines()
+
+    def upgrade_old_baselines(self):
+        """Move baselines saved by 0.3.6 and earlier, one file per scan, into the much smaller
+        history of their scope, for every scope, off the window's thread. Until then they still work."""
+        directory = self.index_directory
+
+        def work():
+            with self.baseline_lock:
+                try:
+                    written = engine.upgrade_baselines(directory)
+                except (OSError, sqlite3.Error, engine.Cancelled):
+                    return
+            if written:
+                self.events.put(('auto_baseline_saved', str(written[-1])))
+
+        threading.Thread(target=work, daemon=True).start()
 
     def restore_models(self):
         try:
@@ -4201,7 +4218,7 @@ class App:
         if self.partial:
             messagebox.showinfo(t('dialog.scan_incomplete_title'), t('dialog.scan_incomplete_load'), parent=self.root)
             return
-        self.growth_selected_path = Path(source)
+        self.growth_selected_path = source if isinstance(source, engine.Snapshot) else Path(source)
 
         def task():
             connection = engine.connect(self.database)
@@ -4578,7 +4595,8 @@ def _scan_db_targets(directory):
     baseline_targets = []
     bdir = base / 'baselines'
     if bdir.is_dir():
-        # Automatic baselines are *.diskscan (and *.tmp while one is written); *.sqlite is older.
+        # Automatic baselines are one history-*.diskscan per scope (auto-*.diskscan up to 0.3.6, and
+        # *.tmp while one is written); *.sqlite is older still.
         for pattern in ('*.diskscan', '*.tmp', '*.sqlite*'):
             baseline_targets.extend(p for p in bdir.glob(pattern) if p.is_file())
     return scan_targets, baseline_targets
