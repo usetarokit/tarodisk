@@ -112,6 +112,38 @@ class ModelDuplicateTests(unittest.TestCase):
         with self.assertRaises(OSError), aimodels.verified_removal(b, group, selected, self.cancel):
             self.fail('A changed copy cannot serve as the survivor')
 
+    def test_check_recyclable_guards_standalone_models_and_folders(self):
+        model_file = self.root / 'weights.safetensors'
+        model_file.write_bytes(b'x' * 1024)
+        model_row = aimodels.Model('ComfyUI / SD', 'weights.safetensors', 'Checkpoints', 1024, 0, str(model_file))
+        self.assertEqual(aimodels.check_recyclable(model_row, protected=[]).st_size, 1024)
+
+        hf_dir = self.root / 'models--org--repo'
+        hf_dir.mkdir()
+        hf_row = aimodels.Model('Hugging Face', 'org/repo', 'Model', 1024, 0, str(hf_dir))
+        self.assertTrue(stat.S_ISDIR(aimodels.check_recyclable(hf_row, protected=[]).st_mode))
+
+        # Protected personal / store folder, drive root, and relative path are refused.
+        for bad_path in (str(self.root), 'relative.safetensors', 'C:\\'):
+            bad = aimodels.Model('ComfyUI / SD', 'bad', 'Checkpoints', 1024, 0, bad_path)
+            with self.assertRaises(OSError):
+                aimodels.check_recyclable(bad, protected=[str(self.root)])
+
+        # Changed size, wrong item kind, hard links, and unsafe parents are refused.
+        with self.assertRaises(OSError):
+            aimodels.check_recyclable(aimodels.Model('ComfyUI / SD', 'w', 'Checkpoints', 999, 0, str(model_file)),
+                                      protected=[])
+        with self.assertRaises(OSError):
+            aimodels.check_recyclable(aimodels.Model('Hugging Face', 'org/repo', 'Model', 1024, 0, str(model_file)),
+                                      protected=[])
+        hardlinked = SimpleNamespace(st_mode=stat.S_IFREG, st_size=1024, st_nlink=2)
+        with patch.object(aimodels.engine, 'checked_stat', return_value=hardlinked):
+            with self.assertRaises(OSError):
+                aimodels.check_recyclable(model_row, protected=[])
+        with patch.object(aimodels.engine, 'checked_stat', side_effect=OSError('reparse ancestor')):
+            with self.assertRaises(OSError):
+                aimodels.check_recyclable(model_row, protected=[])
+
 
 class CloseDuringCleanupTests(unittest.TestCase):
     def setUp(self):

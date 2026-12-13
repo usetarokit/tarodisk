@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, CircleHelp, ExternalLink,
-  FolderOpen, FolderPlus, Gamepad2, HardDrive, History, Info, LayoutGrid, Package,
+  FileText, FolderOpen, FolderPlus, Gamepad2, HardDrive, History, Info, LayoutGrid, Package,
   RefreshCw, Search, ShieldCheck, Sparkles, Square, Trash2,
 } from 'lucide-vue-next'
+import AskAiButton from './AskAiButton.vue'
 import { act, pending, t } from './bridge'
 
 interface Point {
@@ -27,7 +28,9 @@ interface Options {
 interface Controls {
   admin?: boolean
   canApply?: boolean
+  canAskAi?: boolean
   canClear?: boolean
+  canPreview?: boolean
   canReveal?: boolean
   canUninstall?: boolean
   days?: string
@@ -66,6 +69,22 @@ interface ManagementData {
   timer: string
 }
 
+interface PreviewItem {
+  id: string
+  path: string
+  size: string
+  mtime: string
+  isDir: boolean
+}
+
+interface PreviewData {
+  focus: string
+  totalFiles: number
+  totalSize: string
+  truncated: boolean
+  items: PreviewItem[]
+}
+
 const props = defineProps<{ data: ManagementData; mode: string; busy: boolean }>()
 const emit = defineEmits<{ navigate: [mode: string] }>()
 const unavailable = computed(() => Boolean(props.data?.busy || pending.value))
@@ -76,7 +95,37 @@ const applyLabel = computed(() => ({ quick: 'quick.btn_clean', projects: 'projec
 const emptyIcon = computed(() => ({ projects: FolderOpen, ai: Sparkles, games: Gamepad2, apps: Package, history: History })[props.mode] ?? HardDrive)
 const query = ref('')
 const days = ref('30')
+const preview = ref<PreviewData | null>(null)
+const previewLoading = ref(false)
+const detailEl = ref<HTMLElement>()
+const actionsEl = ref<HTMLElement>()
+const askNotice = ref('')
+let askNoticeTimer = 0
 
+const selectedRow = computed(() => props.data?.rows?.find(row => row.id === props.data?.selected))
+const detailHeader = computed(() => {
+  const row = selectedRow.value
+  const cols = props.data?.columns ?? []
+  const tag = row?.tag ?? ''
+  const tone = tag === 'safe' ? 'green' : tag === 'cost' ? 'amber' : (tag === 'blocked' || tag === 'muted') ? 'muted' : 'info'
+  if (!row || row.group || props.mode === 'history') {
+    return { tone, badge: '', tag, title: '', size: '' }
+  }
+  const badgeIndex = cols.findIndex(col => ['level', 'state', 'idle'].includes(col.key))
+  const sizeIndex = cols.findIndex(col => ['size', 'freed'].includes(col.key))
+  return {
+    tone,
+    badge: badgeIndex >= 0 ? String(row.cells[badgeIndex] ?? '') : '',
+    tag,
+    title: String(row.cells[0] ?? ''),
+    size: sizeIndex >= 0 ? String(row.cells[sizeIndex] ?? '') : '',
+  }
+})
+
+watch([() => props.mode, () => props.data?.selected], () => {
+  preview.value = null
+  askNotice.value = ''
+})
 watch([() => props.mode, () => controls.value.query], ([, value]) => { query.value = value ?? '' }, { immediate: true })
 watch([() => props.mode, () => controls.value.days], ([, value]) => { days.value = value ?? '30' }, { immediate: true })
 
@@ -95,6 +144,67 @@ const selects = computed(() => {
 function run(name: string, value?: unknown, key?: string) {
   if (pending.value) return
   void act(`management.${name}`, { mode: props.mode, value, key })
+}
+
+async function scrollDetailIntoView() {
+  await nextTick()
+  ;(actionsEl.value ?? detailEl.value)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+}
+
+async function selectRow(id: string) {
+  if (unavailable.value) return
+  await act('management.select', { mode: props.mode, value: id })
+  await scrollDetailIntoView()
+}
+
+async function loadPreview(scroll = true) {
+  if (previewLoading.value) return
+  previewLoading.value = true
+  try {
+    const result = await act('management.preview', { mode: props.mode })
+    if (result && result.focus === props.data?.selected) {
+      preview.value = result as PreviewData
+      if (scroll) {
+        await scrollDetailIntoView()
+      }
+    }
+  } finally {
+    previewLoading.value = false
+  }
+}
+
+function togglePreview() {
+  if (preview.value) {
+    preview.value = null
+  } else {
+    void loadPreview(true)
+  }
+}
+
+async function toggleRow(row: ManagementData['rows'][number]) {
+  if (pending.value) return
+  const checking = !row.checked && !row.group
+  await act('management.toggle', { mode: props.mode, value: row.id })
+  if (checking && controls.value.canPreview) {
+    await loadPreview(true)
+  }
+}
+
+function showAskNotice(result: any) {
+  if (!result?.notice) return
+  askNotice.value = result.notice
+  clearTimeout(askNoticeTimer)
+  askNoticeTimer = window.setTimeout(() => { askNotice.value = '' }, 6000)
+}
+
+async function askAi(provider: string) {
+  if (unavailable.value) return
+  showAskNotice(await act('management.askAi', { mode: props.mode, provider }))
+}
+
+async function askAiPreview(id: string) {
+  if (unavailable.value) return
+  showAskNotice(await act('management.askAiPreview', { mode: props.mode, value: id }))
 }
 
 function start() {
@@ -237,13 +347,13 @@ function rowStyle(row: ManagementData['rows'][number]) {
             <tr v-for="row in data.rows" :key="row.id"
               :class="{ selected: row.id === data.selected, group: row.group, dimmed: row.tag === 'blocked' || row.tag === 'muted', 'has-fill': !row.group && (row.ratio ?? 0) > 0 }"
               :style="rowStyle(row)"
-              @click="!unavailable && run('select', row.id)">
+              @click="selectRow(row.id)">
               <td v-if="checkable" class="manage-check">
                 <input v-if="row.checkable || (mode === 'quick' && !row.group && row.tag === 'blocked')" type="checkbox" :checked="row.checked" :indeterminate.prop="row.mixed"
-                  :disabled="unavailable || !row.checkable" :aria-label="row.cells[0]" :data-tip="row.reason" @click.stop @change="run('toggle', row.id)" />
+                  :disabled="unavailable || !row.checkable" :aria-label="row.cells[0]" :data-tip="row.reason" @click.stop @change="toggleRow(row)" />
               </td>
               <td v-for="(cell, index) in row.cells" :key="index" :class="{ number: ['size', 'freed'].includes(data.columns[index]?.key), path: data.columns[index]?.key === 'path' }" :data-tip="String(cell ?? '')">
-                <button v-if="index === 0" type="button" class="manage-row-name" :disabled="unavailable" @click.stop="run('select', row.id)">{{ cell }}</button>
+                <button v-if="index === 0" type="button" class="manage-row-name" :disabled="unavailable" @click.stop="selectRow(row.id)">{{ cell }}</button>
                 <span v-else-if="['level', 'state', 'idle'].includes(data.columns[index]?.key) && cell" class="manage-status-chip" :class="row.tag">{{ cell }}</span>
                 <template v-else>{{ cell }}</template>
               </td>
@@ -259,12 +369,50 @@ function rowStyle(row: ManagementData['rows'][number]) {
           <button class="btn" :disabled="unavailable || data.page + 1 >= data.pages" :aria-label="t('btn.next_page')" @click="run('page', data.page + 1)"><ChevronRight /></button>
         </div>
       </div>
-      <div v-if="data.detail || (mode === 'history' && data.rows?.length)" class="manage-detail">
-        <Info :size="17" /><p>{{ data.detail || t('history.pick') }}</p>
+      <div v-if="data.detail || controls.canPreview || (mode === 'history' && data.rows?.length)" ref="detailEl" class="manage-detail" :class="`tone-${detailHeader.tone}`">
+        <div class="manage-detail-head">
+          <div class="manage-detail-copy">
+            <div v-if="detailHeader.badge || detailHeader.title || detailHeader.size" class="manage-detail-titlebar">
+              <span v-if="detailHeader.badge" class="manage-status-chip" :class="detailHeader.tag">{{ detailHeader.badge }}</span>
+              <strong v-if="detailHeader.title">{{ detailHeader.title }}</strong>
+              <span v-if="detailHeader.size" class="manage-detail-size">{{ detailHeader.size }}</span>
+            </div>
+            <div class="manage-detail-text">
+              <Info :size="16" />
+              <p>{{ data.detail || t('history.pick') }}</p>
+            </div>
+          </div>
+          <button v-if="controls.canPreview" type="button" class="btn mini preview-toggle" :disabled="unavailable || previewLoading" @click="togglePreview">
+            <FileText :size="14" />{{ t(preview ? 'manage.btn_hide_preview' : 'manage.btn_preview') }}
+          </button>
+        </div>
+        <div v-if="preview" class="preview-box">
+          <div class="preview-summary muted">
+            <span>{{ t('manage.preview_summary', { count: preview.totalFiles, size: preview.totalSize }) }}</span>
+            <span v-if="preview.truncated">{{ t('manage.preview_truncated', { shown: preview.items.length }) }}</span>
+          </div>
+          <div v-if="preview.items.length" class="preview-list">
+            <div v-for="item in preview.items" :key="item.id" class="preview-row">
+              <span class="preview-size">{{ item.size }}</span>
+              <span class="preview-date muted">{{ item.mtime }}</span>
+              <span class="preview-path">{{ item.path }}</span>
+              <span class="preview-actions">
+                <button type="button" class="preview-open" :aria-label="t('btn.ask_ai')" :data-tip="t('btn.ask_ai')" @click="askAiPreview(item.id)">
+                  <Sparkles :size="14" />
+                </button>
+                <button type="button" class="preview-open" :aria-label="t('btn.open_explorer')" :data-tip="t('btn.open_explorer')" @click="run('revealPreview', item.id)">
+                  <FolderOpen :size="14" />
+                </button>
+              </span>
+            </div>
+          </div>
+          <p v-else class="muted preview-empty">{{ t('manage.preview_empty') }}</p>
+        </div>
       </div>
-      <div v-if="mode !== 'history'" class="manage-list-actions">
+      <div v-if="mode !== 'history'" ref="actionsEl" class="manage-list-actions">
         <div class="manage-caption muted"><span v-if="data.status">{{ data.status }}</span><span v-if="data.timer">{{ data.timer }}</span></div>
         <div class="manage-tools">
+          <AskAiButton align="right" :mini="false" :disabled="unavailable || !controls.canAskAi" @ask="askAi" />
           <button class="btn" :disabled="unavailable || !controls.canReveal" @click="run('reveal')"><FolderOpen />{{ t('btn.open_explorer') }}</button>
           <button v-if="mode === 'apps' || mode === 'games'" class="btn" :disabled="unavailable || (mode === 'games' && !controls.canUninstall)" @click="run('settings')"><ExternalLink />{{ t(mode === 'apps' ? 'apps.btn_settings' : 'games.btn_open_settings') }}</button>
           <button v-if="mode === 'games'" class="btn" :disabled="unavailable" @click="run('guide')"><CircleHelp />{{ t('games.btn_guide') }}</button>
@@ -272,6 +420,7 @@ function rowStyle(row: ManagementData['rows'][number]) {
           <button v-if="applyLabel" class="btn primary" :disabled="unavailable || busy || !controls.canApply" @click="run('apply')"><Trash2 />{{ t(applyLabel) }}</button>
         </div>
       </div>
+      <p v-if="askNotice" class="ask-notice" role="status">{{ askNotice }}</p>
       <div v-if="data.busy" class="manage-working" role="progressbar" :aria-label="data.status || t('label.loading')" />
     </section>
   </section>
@@ -315,12 +464,12 @@ function rowStyle(row: ManagementData['rows'][number]) {
 .manage-bars span { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
 .manage-bars i { height: 10px; border-radius: 3px; display: block; background: var(--soft); }
 .manage-bars strong { font-size: 11px; text-align: end; }
-.manage-list { min-width: 0; overflow: hidden; }
+.manage-list { min-width: 0; overflow-x: clip; overflow-y: visible; }
 .manage-list-head, .manage-list-actions, .manage-pagination { padding: 12px 16px; font-size: 12px; }
 .manage-list-head { min-height: 52px; }
 .manage-list-head strong { flex: 1 0 140px; }
 .manage-list-head + .table-scroll { border-top: 1px solid var(--line); }
-.table-scroll { max-block-size: clamp(240px, 52vh, 550px); overflow: auto; }
+.table-scroll { max-block-size: clamp(210px, 42vh, 410px); overflow: auto; }
 .management table { width: 100%; border-collapse: collapse; text-align: start; font-size: 12px; }
 .management thead { position: sticky; z-index: 1; top: 0; }
 .management th { background: var(--soft); color: var(--muted); font-weight: 600; text-align: start; white-space: nowrap; }
@@ -351,10 +500,10 @@ function rowStyle(row: ManagementData['rows'][number]) {
 .management tr.group td { background: color-mix(in srgb, var(--accent) 9%, var(--panel)); font-weight: 700; }
 .management tr.dimmed td { color: var(--muted); }
 .management th.number, .management td.number { text-align: end; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.management td.path { max-width: 270px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
+.management td.path { min-width: 220px; max-width: clamp(300px, 46vw, 740px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--muted); }
 .management .manage-check { width: 35px; padding-inline: 13px 0; }
 .management input[type='checkbox'] { accent-color: var(--accent); margin: 0; width: 15px; height: 15px; vertical-align: middle; }
-.manage-row-name { min-width: 90px; font-weight: 650; }
+.manage-row-name { min-width: 90px; max-width: clamp(130px, 18vw, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-weight: 650; }
 .manage-row-name:hover { color: var(--accent); }
 .manage-status-chip { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 4px; color: var(--muted); background: var(--soft); }
 .manage-status-chip.safe { color: #047857; background: #ecfdf5; }
@@ -363,9 +512,33 @@ function rowStyle(row: ManagementData['rows'][number]) {
 :global([data-theme='dark']) .manage-status-chip.cost { color: #fcd34d; background: #78350f88; }
 .manage-pagination { border-top: 1px solid var(--line); }
 .manage-pagination .btn { min-width: 32px; padding: 4px; justify-content: center; margin-inline-start: 5px; }
-.manage-detail { display: flex; gap: 9px; align-items: flex-start; font-size: 12px; border-top: 1px solid var(--line); padding: 12px 16px; background: var(--soft); }
-.manage-detail > svg { color: var(--accent); flex: none; }
-.manage-detail p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.manage-detail { --card-tone: var(--accent); display: grid; gap: 10px; font-size: 13px; margin: 10px 16px 4px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--card-tone) 26%, var(--line)); border-inline-start: 4px solid var(--card-tone); padding: 12px 14px; background: color-mix(in srgb, var(--card-tone) 7%, var(--panel)); user-select: text; }
+:global([data-theme='dark']) .manage-detail { background: color-mix(in srgb, var(--card-tone) 12%, var(--panel)); }
+.manage-detail.tone-green { --card-tone: var(--teal); }
+.manage-detail.tone-amber { --card-tone: var(--warm); }
+.manage-detail.tone-muted { --card-tone: var(--muted); }
+.manage-detail.tone-info { --card-tone: var(--accent); }
+.manage-detail-head { display: flex; gap: 12px; align-items: flex-start; }
+.manage-detail-copy { flex: 1; min-width: 0; display: grid; gap: 6px; }
+.manage-detail-titlebar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.manage-detail-titlebar strong { font-size: 13.5px; color: var(--ink); line-height: 1.35; }
+.manage-detail-size { margin-inline-start: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.manage-detail-text { display: flex; gap: 8px; align-items: flex-start; }
+.manage-detail-text > svg { color: var(--card-tone); flex: none; margin-top: 3px; }
+.manage-detail-text p { margin: 0; flex: 1; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55; }
+.preview-toggle { flex: none; padding: 5px 10px; font-size: 12px; }
+.preview-box { display: grid; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.preview-summary { display: flex; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+.preview-list { max-height: 210px; overflow-y: auto; display: grid; gap: 4px; padding-inline-end: 4px; }
+.preview-row { display: grid; grid-template-columns: 78px 82px minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 5px 8px; border-radius: 6px; background: var(--panel); border: 1px solid var(--line); }
+.preview-actions { display: inline-flex; gap: 4px; }
+.preview-size { text-align: end; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
+.preview-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.preview-path { overflow-wrap: anywhere; line-height: 1.4; }
+.preview-open { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--muted); padding: 0; }
+.preview-open:hover { color: var(--accent); border-color: var(--accent); }
+.preview-empty { margin: 0; font-size: 12px; }
+.ask-notice { margin: 0 16px 10px; color: var(--accent); font-size: 12px; }
 .manage-list-actions { border-top: 1px solid var(--line); }
 .manage-working { height: 3px; background: var(--soft); overflow: hidden; }
 .manage-working::after { content: ''; display: block; width: 32%; height: 100%; background: var(--accent); animation: manage-slide 1.6s ease-in-out infinite alternate; }

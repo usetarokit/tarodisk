@@ -444,6 +444,9 @@ fn match_project_artifact(
             ".docusaurus" => Some("projects.label.docusaurus"),
             ".expo" => Some("projects.label.expo"),
             ".vercel" => Some("projects.label.vercel"),
+            ".astro" => Some("projects.label.astro"),
+            ".nx" => Some("projects.label.nx"),
+            ".react-router" => Some("projects.label.react_router"),
             _ => None,
         };
         if let Some(label_key) = fw_key {
@@ -605,6 +608,76 @@ fn match_project_artifact(
             rebuild: "composer install",
             rebuild_is_key: false,
             heavy: true,
+        });
+    }
+    if matches!(lower, ".zig-cache" | "zig-cache") && names.contains("build.zig") {
+        return Some(ProjectMatch {
+            stack: "Zig",
+            label_key: "projects.label.zig_cache",
+            label_named: false,
+            rebuild: "zig build",
+            rebuild_is_key: false,
+            heavy: false,
+        });
+    }
+    if lower == "zig-out" && names.contains("build.zig") {
+        return Some(ProjectMatch {
+            stack: "Zig",
+            label_key: "projects.label.zig_out",
+            label_named: false,
+            rebuild: "zig build",
+            rebuild_is_key: false,
+            heavy: false,
+        });
+    }
+    if lower == ".pixi" && names.contains("pixi.toml") {
+        return Some(ProjectMatch {
+            stack: "Python",
+            label_key: "projects.label.pixi",
+            label_named: false,
+            rebuild: "pixi install",
+            rebuild_is_key: false,
+            heavy: true,
+        });
+    }
+    if lower == ".godot" && names.contains("project.godot") {
+        return Some(ProjectMatch {
+            stack: "Godot",
+            label_key: "projects.label.godot",
+            label_named: false,
+            rebuild: "projects.rebuild.godot_open",
+            rebuild_is_key: true,
+            heavy: false,
+        });
+    }
+    if lower == "_build" && names.contains("mix.exs") {
+        return Some(ProjectMatch {
+            stack: "Elixir",
+            label_key: "projects.label.elixir_build",
+            label_named: false,
+            rebuild: "mix compile",
+            rebuild_is_key: false,
+            heavy: false,
+        });
+    }
+    if lower == "deps" && names.contains("mix.exs") {
+        return Some(ProjectMatch {
+            stack: "Elixir",
+            label_key: "projects.label.elixir_deps",
+            label_named: false,
+            rebuild: "mix deps.get",
+            rebuild_is_key: false,
+            heavy: true,
+        });
+    }
+    if lower == ".build" && names.contains("package.swift") {
+        return Some(ProjectMatch {
+            stack: "Swift",
+            label_key: "projects.label.swift_build",
+            label_named: false,
+            rebuild: "swift build",
+            rebuild_is_key: false,
+            heavy: false,
         });
     }
     None

@@ -23,7 +23,7 @@ def extract_placeholders(text: str) -> set[str]:
 
 
 def scan_code_keys() -> dict[str, list[tuple[str, int]]]:
-    """Collect all literal t('key', ...) calls across project .py files."""
+    """Collect all literal t('key', ...) calls across Python, Vue/TS, and Rust scanner files."""
     found: dict[str, list[tuple[str, int]]] = {}
     for path in sorted(ROOT.glob('*.py')):
         if path.name in ('check_i18n.py', 'i18n.py'):
@@ -37,6 +37,19 @@ def scan_code_keys() -> dict[str, list[tuple[str, int]]]:
                 )
                 if is_t and node.args and isinstance(node.args[0], ast.Constant) and isinstance(node.args[0].value, str):
                     found.setdefault(node.args[0].value, []).append((path.name, node.lineno))
+    frontend_src = ROOT / 'frontend' / 'src'
+    if frontend_src.is_dir():
+        vue_re = re.compile(r"""\bt\(\s*['"]([\w.]+)['"]\s*[,)]""")
+        for path in sorted((*frontend_src.rglob('*.vue'), *frontend_src.rglob('*.ts'))):
+            for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                for match in vue_re.finditer(line):
+                    found.setdefault(match.group(1), []).append((f'frontend/src/{path.name}', lineno))
+    fast_tools = ROOT / 'native' / 'tarodisk-scanner' / 'src' / 'fast_tools.rs'
+    if fast_tools.is_file():
+        rust_re = re.compile(r'"(projects\.(?:label|rebuild)\.[\w.]+)"')
+        for lineno, line in enumerate(fast_tools.read_text(encoding='utf-8').splitlines(), 1):
+            for match in rust_re.finditer(line):
+                found.setdefault(match.group(1), []).append(('fast_tools.rs', lineno))
     return found
 
 

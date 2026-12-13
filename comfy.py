@@ -43,7 +43,7 @@ def status_label(value):
     return t(key) if key else value
 
 
-MODEL_EXT = {'.safetensors', '.sft', '.ckpt', '.pt', '.pth', '.gguf', '.onnx', '.bin', '.pkl', '.patch'}
+MODEL_EXT = {'.safetensors', '.sft', '.ckpt', '.pt', '.pt2', '.pth', '.gguf', '.onnx', '.bin', '.pkl', '.patch'}
 LIMIT = 16 * 1024 ** 2
 VERSION = re.compile(r'^(.*?)[ ._-]v(?:er(?:sion)?)?([0-9]+(?:\.[0-9]+)*)$', re.I)
 SCHEMA = '''CREATE TABLE IF NOT EXISTS models (
@@ -52,8 +52,13 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS models (
 );'''
 
 
-CATEGORY_FOLDERS = {'checkpoints', 'loras', 'vae', 'clip', 'unet', 'diffusion_models', 'text_encoders', 'controlnet',
-                    'upscale_models', 'embeddings', 'clip_vision', 'ipadapter', 'stablediffusion', 'lora'}
+CATEGORY_FOLDERS = {
+    'checkpoints', 'loras', 'vae', 'clip', 'unet', 'diffusion_models', 'text_encoders', 'controlnet', 't2i_adapter',
+    'upscale_models', 'latent_upscale_models', 'embeddings', 'clip_vision', 'ipadapter', 'stablediffusion', 'lora',
+    'style_models', 'hypernetworks', 'vae_approx', 'diffusers', 'gligen', 'photomaker', 'classifiers',
+    'model_patches', 'audio_encoders', 'background_removal', 'frame_interpolation', 'geometry_estimation',
+    'optical_flow', 'detection',
+}
 YAML_PATH = re.compile(r'^\s*([A-Za-z0-9_\-]+)\s*:\s*["\']?([A-Za-z]:[\\/][^"\'#\r\n]*?)["\']?\s*$')
 
 

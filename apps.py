@@ -166,8 +166,34 @@ def _env(name, default=''):
     return normal(os.environ.get(name, default))
 
 
+PERSONAL_FOLDERS = ('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos', 'OneDrive')
+
+
+def personal_folders():
+    """The user's own folders, including ones moved to another drive or into OneDrive.
+
+    A portable program unpacked straight into Downloads or onto the Desktop registers that folder as its own;
+    it must never be offered as the program's leftover folder.
+    """
+    import windows
+    home = os.path.expanduser('~')
+    found = {normal(os.path.join(home, name)) for name in PERSONAL_FOLDERS}
+    for reader in (windows.downloads_folder, windows.documents_folder):
+        try:
+            found.add(normal(reader()))
+        except (AttributeError, OSError, ValueError):
+            pass
+    for name in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'):
+        root = _env(name)
+        if root:
+            found.add(root)
+            found.update(normal(os.path.join(root, sub)) for sub in PERSONAL_FOLDERS[:-1])
+    found.discard('')
+    return found
+
+
 def blocked_folders():
-    """Folders that hold many programs or Windows itself: never treated as one program's folder."""
+    """Folders that hold many programs, Windows itself or the user's own files: never one program's folder."""
     home = normal(os.path.expanduser('~'))
     local = _env('LOCALAPPDATA')
     roaming = _env('APPDATA')
@@ -177,6 +203,7 @@ def blocked_folders():
     if local:
         exact.add(normal(os.path.join(local, 'Programs')))
         exact.add(normal(os.path.join(local, 'Temp')))
+    exact |= personal_folders()
     exact.discard('')
     below = {_env('WINDIR', r'C:\Windows'), _env('TEMP')}
     below.discard('')
@@ -520,10 +547,14 @@ def data_roots():
     return [root for root in dict.fromkeys(roots) if root]
 
 
-def linked(path):
-    """A link, junction or offline placeholder: never offered, because recycling it could reach somewhere else."""
+def linked(path, parents=False):
+    """A link, junction or offline placeholder: never offered, because recycling it could reach somewhere else.
+
+    parents also checks every folder above it, so a junction higher up cannot redirect the recycle.
+    """
     try:
-        return bool(unsafe(os.lstat(path)))
+        engine.checked_stat(path, parents=parents)
+        return False
     except OSError:
         return True
 
@@ -561,7 +592,7 @@ def find_leftovers(app, remaining, cancel, *, roots=None, own=(), blocked=None, 
             return
         if kind == 'data' and home and inside(home, norm) and norm != home:
             return  # a folder holding the program folder is wider than this program's settings
-        if not isdir(path) or linked(path):
+        if not isdir(path) or linked(path, parents=True):
             return
         found[norm] = (path, kind)
 
@@ -617,7 +648,8 @@ def installed_now(exclude_key, entries=None):
 
 def still_leftover(item, key):
     """Recheck right before recycling: the program is still gone and the folder is still a plain folder."""
-    return not still_installed(key) and os.path.isdir(item.path) and not linked(item.path) and acceptable(item.path)
+    return (not still_installed(key) and os.path.isdir(item.path) and not linked(item.path, parents=True)
+            and acceptable(item.path))
 
 
 # ---- uninstalling ----
@@ -659,6 +691,12 @@ def launch(command, hwnd=None):
     file, parameters = split_command(command)
     if not file:
         return 'missing'
+    if not os.path.isabs(file) and file.lower() in ('msiexec', 'msiexec.exe', 'rundll32', 'rundll32.exe'):
+        sys_root = os.environ.get('SystemRoot') or os.environ.get('WINDIR') or r'C:\Windows'
+        name = file if file.lower().endswith('.exe') else file + '.exe'
+        anchored = os.path.join(sys_root, 'System32', name)
+        if os.path.isfile(anchored):
+            file = anchored
     if os.path.isabs(file) and not os.path.isfile(file):
         return 'missing'
     info = _ShellExecuteInfo()

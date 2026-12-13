@@ -409,6 +409,7 @@ class AiModels(Page):
 
         def task():
             errors, done, recycled, removed = [], [], 0, 0
+            protected = aimodels.protected_roots()
             cleanup.begin_space(model.path for _, model in chosen)
             for index, (iid, model) in enumerate(chosen):
                 if self.cancel.is_set():
@@ -420,6 +421,7 @@ class AiModels(Page):
                         aimodels.remove_ollama(model)
                         removed += model.size
                     else:
+                        aimodels.check_recyclable(model, protected)
                         key = (Path(model.path).name.casefold(), model.size, model.digest)
                         copies = groups.get(key, ())
                         verification = (aimodels.verified_removal(model, copies, selected, self.cancel)

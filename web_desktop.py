@@ -6,7 +6,9 @@ import threading
 import time
 import tkinter as tk
 
+import askai
 import dashboard
+import askai
 import dashboard_data
 import errorlog
 import i18n
@@ -101,6 +103,8 @@ class Controller:
     def settings(self, page):
         app = self.app
         return dict(language=i18n.configured_locale(), languages=self.desktop.language_options(),
+                    aiProvider=askai.default_provider(),
+                    aiProviders=[[pid, label] for pid, label, _, _ in askai.PROVIDERS],
                     alwaysAdmin=i18n.read_settings().get('always_admin') is True,
                     auto=page.auto_update.get(), fast=app.fast_scan.get(), keep=app.keep_scan_db.get(),
                     baseline=app.auto_baseline.get(), storage=page.storage_var.get(),
@@ -146,6 +150,7 @@ class Controller:
                     readingHealth=mode == 'dashboard' and data['health']['busy'],
                     status=app.status.get(), locale=i18n.active_locale(), version=self.desktop.VERSION,
                     admin=app.is_admin, update=self.update(), checking=app.update_checking,
+                    aiProvider=askai.default_provider(),
                     theme=i18n.read_settings().get('appearance', 'system') if mode == 'settings' else None)
 
     def configure(self, name, args):
@@ -167,6 +172,8 @@ class Controller:
             page.auto_update.set(value)
         elif name == 'alwaysAdmin' and isinstance(value, bool):
             i18n.update_settings(always_admin=value)
+        elif name == 'aiProvider' and isinstance(value, str) and value in askai.PROVIDER_IDS:
+            askai.set_default_provider(value)
         elif name == 'theme' and value in ('system', 'light', 'dark'):
             i18n.update_settings(appearance=value)
         elif name == 'delete':
@@ -258,7 +265,7 @@ class Controller:
             return {}
         if name == 'close':
             self.app.close()
-            return {'closing': self.app.closing or not self.app.busy_anywhere()}
+            return {'closing': bool(self.app.closing)}
         if self.app.closing:
             return {}
         result = self.action(name, args)
@@ -368,6 +375,8 @@ class Bridge:
         with self._lock:
             if self._closing:
                 return {}
+            if sys.platform == 'win32' and name not in ('snapshot', 'bootstrap'):
+                windows.allow_foreground()
             self._pipe.send_bytes(json.dumps([name, args]).encode())
             reply = json.loads(self._pipe.recv_bytes())
             if name == 'close':
@@ -585,4 +594,7 @@ def run(page, scope, *, test_profile=None, version=''):
         raise RuntimeError(str(exc)) from exc
     finally:
         parent.close()
-        process.join()
+        process.join(timeout=5)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=2)

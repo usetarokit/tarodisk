@@ -180,10 +180,6 @@ class PrefetchTests(unittest.TestCase):
         self.assertEqual(apps.prefetch_record(os.path.join(folder, 'missing')), {})
 
 
-if __name__ == '__main__':
-    unittest.main()
-
-
 def program(name, path='', publisher=''):
     return apps.App(key=f'HKLM64\\{name}', name=name, publisher=publisher, version='', size=0, size_source='',
                     installed=0, installed_source='', last_used=0, used_source='', path=str(path))
@@ -277,6 +273,30 @@ class LeftoverTests(unittest.TestCase):
         self.assertFalse(apps.meaningful('ab'))
         self.assertFalse(apps.meaningful('programs'))
 
+    def test_personal_folders_and_unsafe_ancestors_are_never_offered(self):
+        home = self.root / 'User'
+        downloads = self.root / 'MovedDownloads'
+        onedrive = self.root / 'OneDrive'
+        for folder in (home / 'Desktop', home / 'Documents', downloads, onedrive, onedrive / 'Desktop'):
+            fill(folder, 50)
+        with mock.patch.dict(os.environ, {'USERPROFILE': str(home), 'OneDrive': str(onedrive)}), \
+                mock.patch('windows.downloads_folder', return_value=str(downloads)), \
+                mock.patch('windows.documents_folder', return_value=str(home / 'Documents')):
+            blocked = apps.blocked_folders()
+            for folder in (home / 'Desktop', home / 'Documents', downloads, onedrive, onedrive / 'Desktop'):
+                self.assertFalse(apps.acceptable(str(folder), blocked), folder)
+                self.assertEqual(apps.find_leftovers(program('Portable', folder), [], threading.Event(),
+                                                     roots=[], blocked=blocked), [])
+
+        folder = self.root / 'Program Files' / 'App'
+        fill(folder, 10)
+        with mock.patch.object(apps.engine, 'checked_stat', side_effect=OSError('unsafe parent')):
+            self.assertTrue(apps.linked(str(folder), parents=True))
+            self.assertEqual(apps.find_leftovers(program('App', folder), [], threading.Event(),
+                                                 roots=[], blocked=(set(), set())), [])
+            with mock.patch.object(apps, 'still_installed', return_value=False):
+                self.assertFalse(apps.still_leftover(apps.Leftover(str(folder), 10, 'program'), 'HKLM64\\App'))
+
 
 class InstalledNowTests(unittest.TestCase):
     def test_hidden_components_protect_their_folders_too(self):
@@ -290,3 +310,7 @@ class InstalledNowTests(unittest.TestCase):
                 gone = program('Gone', shared)
                 self.assertEqual(apps.find_leftovers(gone, protected, threading.Event(), roots=[],
                                                      blocked=(set(), set())), [])
+
+
+if __name__ == '__main__':
+    unittest.main()

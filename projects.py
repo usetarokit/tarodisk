@@ -8,11 +8,12 @@ import os
 import shutil
 import stat
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
 import native_scanner
-from cleaners import extended, plain_path, unsafe
+from cleaners import cleanup_root, extended, locked_path, plain_path, unsafe, within
 from i18n import t
 
 DAY = 86400
@@ -88,7 +89,8 @@ def match(name, folder, names):
             return 'Node.js', t('projects.label.node_modules'), 'npm install / pnpm install', True
         frameworks = {'.next': 'projects.label.next', '.nuxt': 'projects.label.nuxt', '.svelte-kit': 'projects.label.svelte',
                       '.turbo': 'projects.label.turbo', '.parcel-cache': 'projects.label.parcel', '.angular': 'projects.label.angular',
-                      '.docusaurus': 'projects.label.docusaurus', '.expo': 'projects.label.expo', '.vercel': 'projects.label.vercel'}
+                      '.docusaurus': 'projects.label.docusaurus', '.expo': 'projects.label.expo', '.vercel': 'projects.label.vercel',
+                      '.astro': 'projects.label.astro', '.nx': 'projects.label.nx', '.react-router': 'projects.label.react_router'}
         if lower in frameworks:
             return 'Node.js', t(frameworks[lower]), 'npm run build / dev', False
     if lower == 'target' and 'cargo.toml' in names:
@@ -101,12 +103,12 @@ def match(name, folder, names):
         return 'Visual Studio', t('projects.label.vs'), t('projects.rebuild.vs_open'), False
     if lower in ('x64', 'x86', 'arm64', 'debug', 'release') and has_ext(names, '.vcxproj', '.sln'):
         return 'C++', t('projects.label.named_build', name=name), t('projects.rebuild.msbuild'), False
-    if lower in ('.venv', 'venv', 'env', '.env') and os.path.isfile(os.path.join(folder, name, 'pyvenv.cfg')):
+    if lower in ('.venv', 'venv', 'env', '.env') and os.path.isfile(extended(os.path.join(folder, name, 'pyvenv.cfg'))):
         return 'Python', t('projects.label.venv'), 'pip install -r / uv sync', True
     if lower.startswith('cmake-build-') and 'cmakelists.txt' in names:
         return 'C++', t('projects.label.clion_cmake'), t('projects.rebuild.cmake'), False
     if lower == 'build':
-        if 'cmakelists.txt' in names and os.path.isfile(os.path.join(folder, name, 'CMakeCache.txt')):
+        if 'cmakelists.txt' in names and os.path.isfile(extended(os.path.join(folder, name, 'CMakeCache.txt'))):
             return 'C++', t('projects.label.cmake'), t('projects.rebuild.cmake'), False
         if {'build.gradle', 'build.gradle.kts'} & names:
             return 'Gradle', t('projects.label.gradle_build'), 'gradle build', False
@@ -120,6 +122,20 @@ def match(name, folder, names):
         return 'Terraform', t('projects.label.terraform'), 'terraform init', True
     if lower == 'vendor' and 'composer.json' in names and 'go.mod' not in names:
         return 'PHP', t('projects.label.composer'), 'composer install', True
+    if lower in ('.zig-cache', 'zig-cache') and 'build.zig' in names:
+        return 'Zig', t('projects.label.zig_cache'), 'zig build', False
+    if lower == 'zig-out' and 'build.zig' in names:
+        return 'Zig', t('projects.label.zig_out'), 'zig build', False
+    if lower == '.pixi' and 'pixi.toml' in names:
+        return 'Python', t('projects.label.pixi'), 'pixi install', True
+    if lower == '.godot' and 'project.godot' in names:
+        return 'Godot', t('projects.label.godot'), t('projects.rebuild.godot_open'), False
+    if lower == '_build' and 'mix.exs' in names:
+        return 'Elixir', t('projects.label.elixir_build'), 'mix compile', False
+    if lower == 'deps' and 'mix.exs' in names:
+        return 'Elixir', t('projects.label.elixir_deps'), 'mix deps.get', True
+    if lower == '.build' and 'package.swift' in names:
+        return 'Swift', t('projects.label.swift_build'), 'swift build', False
     return None
 
 
@@ -250,7 +266,7 @@ def still_artifact(path):
     return stat.S_ISDIR(meta.st_mode) and not unsafe(meta) and match(name, folder, names) is not None
 
 
-def delete(path, errors):
+def delete(path, errors, excluded=()):
     """Permanently delete a verified artifact folder. Links inside are removed, never followed."""
     if not os.path.lexists(extended(path)):
         errors.append(t('projects.err_gone', path=path))
@@ -258,13 +274,30 @@ def delete(path, errors):
     if not still_artifact(path):
         errors.append(t('projects.err_not_artifact', path=path))
         return False
+    try:
+        resolved, ancestors = cleanup_root(path, excluded)
+        if any(within(resolved, other) for other in excluded):
+            raise OSError(t('projects.err_not_artifact', path=path))
+    except OSError:
+        errors.append(t('projects.err_not_artifact', path=path))
+        return False
 
     def retry(function, target, _):
         try:
+            meta = os.lstat(target)
+            if stat.S_ISLNK(meta.st_mode) or unsafe(meta):
+                raise OSError(t('engine.err.skip_item', path=plain_path(target)))
             os.chmod(target, stat.S_IWRITE)
             function(target)
         except OSError as error:
             errors.append(f'{plain_path(target)} · {error.strerror or error}')
 
-    shutil.rmtree(extended(path), onexc=retry)
-    return not os.path.lexists(extended(path))
+    try:
+        with ExitStack() as stack:
+            for parent, identity in ancestors:
+                stack.enter_context(locked_path(parent, identity))
+            shutil.rmtree(extended(resolved), onexc=retry)
+    except OSError as error:
+        errors.append(f'{path} · {error.strerror or error}')
+        return False
+    return not os.path.lexists(extended(resolved))

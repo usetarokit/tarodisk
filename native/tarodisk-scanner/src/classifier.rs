@@ -1227,7 +1227,7 @@ fn is_standalone_game(p: &str) -> bool {
 pub fn is_model_ext(ext: &str) -> bool {
     matches!(
         ext,
-        ".safetensors" | ".sft" | ".ckpt" | ".pt" | ".pth" | ".gguf" | ".onnx" | ".bin" | ".ggml"
+        ".safetensors" | ".sft" | ".ckpt" | ".pt" | ".pt2" | ".pth" | ".gguf" | ".onnx" | ".bin" | ".ggml"
     )
 }
 
@@ -1312,7 +1312,7 @@ pub fn ext_kind(ext: &str) -> &'static str {
         // Compiled code that programs load: DLLs, Python/Node extensions, Java archives, static libraries.
         ".dll" | ".pyd" | ".so" | ".dylib" | ".lib" | ".a" | ".jar" | ".jmod" | ".aar"
         | ".rlib" | ".rmeta" | ".node" => "library",
-        ".gguf" | ".safetensors" | ".sft" | ".pt" | ".onnx" | ".ckpt" | ".pth" | ".pak"
+        ".gguf" | ".safetensors" | ".sft" | ".pt" | ".pt2" | ".onnx" | ".ckpt" | ".pth" | ".pak"
         | ".bundle" | ".asset" | ".unitypackage" | ".tflite" | ".ort" | ".mlmodel" => "model",
         ".log" | ".dmp" | ".mdmp" | ".etl" | ".hdmp" | ".jsonl" => "log",
         _ => "other",

@@ -53,20 +53,11 @@ def pretty(size):
 
 
 def load_settings():
-    try:
-        return json.loads(SETTINGS.read_text(encoding='utf-8'))
-    except (OSError, ValueError):
-        return {}
+    return i18n.read_settings()
 
 
 def save_settings(**values):
-    data = load_settings()
-    data.update(values)
-    try:
-        SETTINGS.parent.mkdir(parents=True, exist_ok=True)
-        SETTINGS.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
-    except OSError:
-        pass
+    i18n.update_settings(**values)
 
 
 def save_cache(name, data, *, partial=False, when=None):
@@ -1131,7 +1122,9 @@ class ProjectArtifacts(Page):
         item = self.found.get(self.tree.focus())
         if item:
             try:
-                os.startfile(item.path)
+                if not os.path.isdir(item.path):
+                    raise NotADirectoryError(item.path)
+                os.startfile(item.path, 'explore')
             except OSError as error:
                 messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
 

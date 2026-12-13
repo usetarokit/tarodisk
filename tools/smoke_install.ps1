@@ -63,3 +63,12 @@ if ((Get-FileHash -LiteralPath $app).Hash -ne (Get-FileHash -LiteralPath (Join-P
     throw 'The installer did not update the executable in the original install location.'
 }
 Invoke-Package $app @('--smoke-test')
+$wv2Keys = @(
+    'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+    'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+)
+$hasWebView2 = $wv2Keys | Where-Object { (Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue).pv } | Select-Object -First 1
+if ($hasWebView2) {
+    Invoke-Package $app @('--web-smoke-test')
+}

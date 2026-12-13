@@ -9,6 +9,9 @@ ROOT = Path(SPECPATH)
 SCANNER_EXE = ROOT / 'native' / 'tarodisk-scanner' / 'target' / 'release' / 'tarodisk-scanner.exe'
 if not SCANNER_EXE.is_file():
     raise FileNotFoundError(f'Missing native scanner executable: {SCANNER_EXE}')
+FRONTEND_INDEX = ROOT / 'frontend' / 'dist' / 'index.html'
+if not FRONTEND_INDEX.is_file():
+    raise FileNotFoundError(f'Missing built frontend bundle: {FRONTEND_INDEX}')
 
 a = Analysis(
     [str(ROOT / 'app.py')],

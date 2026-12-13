@@ -76,6 +76,23 @@ REPOSITORIES = [
     ('Hugging Face', 'tencent/Hunyuan3D-2.1', 'Hunyuan3D', 'model3d'),
     ('Hugging Face', 'microsoft/TRELLIS-image-large', 'TRELLIS', 'model3d'),
     ('Hugging Face', 'stabilityai/TripoSR', 'Tripo', 'model3d'),
+    # 2026 upstream sync additions & regression checks
+    ('Ollama', 'qwen4:35b', 'Qwen', 'llm'),
+    ('Ollama', 'gemma4:12b', 'Gemma', 'llm'),
+    ('Ollama', 'embeddinggemma:latest', 'Gemma', 'embed'),
+    ('Ollama', 'deepseek-v4:latest', 'DeepSeek', 'llm'),
+    ('Ollama', 'nemotron-3.5-lightning:30b', 'Nemotron', 'llm'),
+    ('Hugging Face', 'moonshotai/Kimi-K3-Instruct', 'Kimi', 'llm'),
+    ('Hugging Face', 'MiniMaxAI/MiniMax-H3-Image', 'MiniMax H3 Image', 'image'),
+    ('Hugging Face', 'MiniMaxAI/MiniMax-H3', 'MiniMax H3', 'video'),
+    ('Hugging Face', 'answerdotai/ModernBERT-base', 'ModernBERT', 'embed'),
+    ('Hugging Face', 'EuroBERT/EuroBERT-210m', 'EuroBERT', 'embed'),
+    ('Hugging Face', 'pfnet/plamo-3-8b', 'PLaMo', 'llm'),
+    ('Hugging Face', 'OpenMOSS-Team/MOSS-Image', 'MOSS-Image', 'image'),
+    ('Hugging Face', 'briaai/FIBO-2.0', 'Fibo', 'image'),
+    ('Hugging Face', 'stepfun-ai/StepVideo-T2V', 'StepVideo', 'video'),
+    ('Hugging Face', 'Skywork/SkyReels-V2', 'SkyReels', 'video'),
+    ('Hugging Face', 'gradium/phonon-31m', 'Phonon', 'tts'),
 ]
 
 # (path under a models folder, expected family, expected kind)
@@ -104,6 +121,10 @@ COMFY_FILES = [
     (r'background_removal\birefnet.safetensors', 'BiRefNet', 'face'),
     (r'audio_encoders\wav2vec2_large.safetensors', 'wav2vec / HuBERT', 'audio'),
     (r'loras\my_character_v2.safetensors', '', 'lora'),
+    (r'diffusion_models\wan2.2_t2v_14b_fp8.safetensors', 'Wan', 'video'),
+    (r'diffusion_models\ltx-2.3-22b-dev.safetensors', 'LTX', 'video'),
+    (r'diffusion_models\minimax_h3_image_bf16.safetensors', 'MiniMax H3 Image', 'image'),
+    (r't2i_adapter\t2iadapter_canny_sd15v2.pth', 'Stable Diffusion', 'control'),
 ]
 
 

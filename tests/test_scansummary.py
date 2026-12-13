@@ -4,8 +4,10 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import Mock, patch
 
 import app
+import devpages
 import scansummary
 
 DAY = scansummary.DAY_NS
@@ -63,6 +65,30 @@ class ScanSummaryTests(unittest.TestCase):
         app.remove_database(self.db)
         self.assertFalse(scansummary.summary_path(self.db).exists())
 
+    def test_refresh_summary_invalidates_cache_sidecar_and_token(self):
+        scansummary.build(self.db)
+        self.assertTrue(scansummary.summary_path(self.db).is_file())
+        controller = app.App.__new__(app.App)
+        controller.database = self.db
+        controller.summary_rows = [('old',)]
+        controller.summary_token = 2
+        controller.viz_cache = ('key', {'data': 1})
+        controller.start_summary = Mock()
+        controller.refresh_summary()
+        self.assertIsNone(controller.summary_rows)
+        self.assertIsNone(controller.viz_cache)
+        self.assertEqual(controller.summary_token, 3)
+        self.assertFalse(scansummary.summary_path(self.db).exists())
+        controller.start_summary.assert_called_once_with(self.db)
+
+    def test_devpages_settings_delegates_to_locked_i18n_store(self):
+        with patch.object(devpages.i18n, 'read_settings', return_value={'stale_days': 45}) as reader, \
+                patch.object(devpages.i18n, 'update_settings') as writer:
+            self.assertEqual(devpages.load_settings(), {'stale_days': 45})
+            devpages.save_settings(stale_days=60)
+        reader.assert_called_once_with()
+        writer.assert_called_once_with(stale_days=60)
+
 
 class PageQueryTests(unittest.TestCase):
     def test_count_drops_only_the_top_level_sort(self):
@@ -76,6 +102,63 @@ class PageQueryTests(unittest.TestCase):
         by_size = app.summary_type_rows(rows, ('size', True))
         self.assertEqual([(r['kind'], r['size'], r['count']) for r in by_size], [('log', 300, 1), ('video', 150, 7)])
         self.assertEqual([r['kind'] for r in app.summary_type_rows(rows, ('count', True))], ['video', 'log'])
+
+    def test_dupes_sort_by_advice_and_reclaim_and_default_threshold(self):
+        import engine
+        import i18n
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            db = engine.connect(Path(tmp) / 'dupes.sqlite')
+            try:
+                db.executescript(engine.SCHEMA)
+                db.execute("INSERT INTO strings (id, val) VALUES (1, 'Cache'), (2, 'Safe')")
+                db.execute("INSERT INTO folders_raw (id, path, parent_id, size, count) VALUES (1, 'C:\\', NULL, 0, 0)")
+                db.executemany(
+                    'INSERT INTO files_raw (id, folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime) '
+                    'VALUES (?, 1, ?, ?, ?, 1, ?, 2, ?, 0, 0)',
+                    [
+                        (1, 'big_red.dll', '.dll', 'library', 'red', 500),
+                        (2, 'mid_amber.dll', '.dll', 'library', 'amber', 300),
+                        (3, 'small_green.dll', '.dll', 'cache', 'green', 100),
+                    ],
+                )
+                db.executemany(
+                    'INSERT INTO duplicates VALUES (?, ?, ?, 1)',
+                    [(1, 'grp_red', 5000), (2, 'grp_amber', 3000), (3, 'grp_green', 1000)],
+                )
+                db.commit()
+
+                c = object.__new__(app.App)
+                c.db, c.preview_db, c.job, c.scan_date = db, None, None, 1
+                c.mode, c.folder, c.file_folder, c.type_filter, c.age_filter = 'dupes', None, None, None, None
+                c.query_text = ''
+                c.verdict_filter = SimpleNamespace(get=lambda: i18n.t('filter.all'))
+
+                c.sort = ('advice', False)
+                _, sql, vals = c.query()
+                self.assertEqual([r['advice'] for r in db.execute(sql, vals).fetchall()], ['green', 'amber', 'red'])
+
+                c.sort = ('advice', True)
+                _, sql, vals = c.query()
+                self.assertEqual([r['advice'] for r in db.execute(sql, vals).fetchall()], ['red', 'amber', 'green'])
+
+                c.sort = ('reclaim', True)
+                _, sql, vals = c.query()
+                self.assertEqual([r['digest'] for r in db.execute(sql, vals).fetchall()],
+                                 ['grp_red', 'grp_amber', 'grp_green'])
+            finally:
+                db.close()
+
+        settings_page = app.SettingsPage.__new__(app.SettingsPage)
+        settings_page.app = SimpleNamespace(
+            large_threshold=Mock(), threshold=Mock(), days=Mock(),
+        )
+        settings_page.defaults_feedback = Mock()
+        with patch.object(app.i18n, 'update_settings') as updater:
+            settings_page.reset_defaults()
+        settings_page.app.threshold.set.assert_called_once_with('0.5')
+        self.assertEqual(updater.call_args.kwargs['dupe_threshold_gb'], '0.5')
 
 
 if __name__ == '__main__':

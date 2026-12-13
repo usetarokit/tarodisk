@@ -17,7 +17,7 @@ import windows
 from i18n import t
 
 GREEN, AMBER, RED = 'green', 'amber', 'red'
-RULES_VERSION = 3  # bump whenever classification changes, so incremental caches are rebuilt
+RULES_VERSION = 4  # bump whenever classification changes, so incremental caches are rebuilt
 LEGACY_VERDICTS = {'可刪除': GREEN, '看情況': AMBER, '不能刪': RED}
 LEVEL = {GREEN: 'green', AMBER: 'amber', RED: 'red'}
 DAY = 86400
@@ -58,7 +58,7 @@ FILE_TYPES = {
              'html htm css scss xml yaml yml toml gradle'),
     # Compiled code that programs load: DLLs, Python/Node extensions, Java archives, static libraries.
     'library': 'dll pyd so dylib lib a jar jmod aar rlib rmeta node',
-    'model': 'gguf safetensors sft pt onnx ckpt pth pak bundle asset unitypackage tflite ort mlmodel',
+    'model': 'gguf safetensors sft pt pt2 onnx ckpt pth pak bundle asset unitypackage tflite ort mlmodel',
     'log': 'log dmp mdmp etl hdmp jsonl',
 }
 TYPE_CODES = ('game', 'video', 'photo', 'audio', 'archive', 'installer', 'vm', 'backup',
@@ -99,20 +99,25 @@ TYPE_CODE_SET = frozenset(TYPE_CODES)
 GAME_EXT = frozenset(f'.{ext}' for ext in FILE_TYPES['game'].split())
 EXTENSIONS = {f'.{ext}': kind for kind, extensions in FILE_TYPES.items() for ext in extensions.split()}
 MEDIA = {'video', 'photo', 'audio', 'doc'}
-MODEL_EXT = {'.safetensors', '.sft', '.ckpt', '.pt', '.pth', '.gguf', '.onnx', '.bin', '.ggml'}
+MODEL_EXT = {'.safetensors', '.sft', '.ckpt', '.pt', '.pt2', '.pth', '.gguf', '.onnx', '.bin', '.ggml'}
 BUILD_EXT = {'.obj', '.o', '.pdb', '.ilk', '.pch', '.ipch', '.tlog', '.idb', '.iobj', '.ipdb', '.exp', '.lastbuildstate'}
 
 COMFY_CATEGORIES = {
     'checkpoints': 'verdict.comfy.checkpoints', 'loras': 'LoRA', 'lora': 'LoRA', 'vae': 'VAE',
+    'vae_approx': 'verdict.comfy.vae_approx',
     'clip': 'verdict.comfy.clip', 'text_encoders': 'verdict.comfy.text_encoders', 'unet': 'UNet',
-    'diffusion_models': 'verdict.comfy.diffusion_models', 'controlnet': 'ControlNet',
+    'diffusion_models': 'verdict.comfy.diffusion_models', 'controlnet': 'ControlNet', 't2i_adapter': 'T2I-Adapter',
     'upscale_models': 'verdict.comfy.upscale_models', 'embeddings': 'Embedding', 'clip_vision': 'CLIP Vision',
     'ipadapter': 'IP-Adapter', 'style_models': 'verdict.comfy.style_models', 'hypernetworks': 'Hypernetwork',
     'animatediff_models': 'AnimateDiff', 'insightface': 'InsightFace',
     'facerestore_models': 'verdict.comfy.facerestore_models', 'sams': 'verdict.comfy.sams',
     'ultralytics': 'verdict.comfy.ultralytics', 'llm': 'LLM', 'stablediffusion': 'Stable Diffusion',
+    'diffusers': 'Diffusers', 'classifiers': 'verdict.comfy.classifiers',
     'lycoris': 'LyCORIS', 'gligen': 'GLIGEN', 'photomaker': 'PhotoMaker',
     'model_patches': 'verdict.comfy.model_patches', 'latent_upscale_models': 'verdict.comfy.latent_upscale_models',
+    'audio_encoders': 'verdict.comfy.audio_encoders', 'background_removal': 'verdict.comfy.background_removal',
+    'frame_interpolation': 'verdict.comfy.frame_interpolation', 'geometry_estimation': 'verdict.comfy.geometry_estimation',
+    'optical_flow': 'verdict.comfy.optical_flow', 'detection': 'verdict.comfy.detection',
 }
 
 

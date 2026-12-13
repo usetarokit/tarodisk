@@ -544,7 +544,7 @@ def reset_page(robot, key):
 def model(path, name, size):
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b'm' * size)
-    return aimodels.Model('Hugging Face', name, 'model', size, path.stat().st_mtime, str(path))
+    return aimodels.Model('ComfyUI / SD', name, 'model', size, path.stat().st_mtime, str(path))
 
 
 def scenario_ai_search_saved_before_0_3_1_loads_without_searching(robot):

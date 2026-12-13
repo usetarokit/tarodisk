@@ -89,6 +89,7 @@ export function pretty(bytes: number | null | undefined) {
 }
 
 let chain = Promise.resolve()
+let pendingCount = 0
 let reading = false
 let polling = false
 async function call(name: string, args: Record<string,unknown>) {
@@ -108,12 +109,18 @@ async function call(name: string, args: Record<string,unknown>) {
 export function act(name: string, args: Record<string,unknown> = {}): Promise<any> {
   const action = name !== 'snapshot'
   if (action) {
+    pendingCount += 1
     pending.value = true
     error.value = ''
   }
   chain = chain.then(() => call(name, args)).catch(reason => {
     error.value = String(reason.message ?? reason)
-  }).finally(() => { if (action) pending.value = false })
+  }).finally(() => {
+    if (action) {
+      pendingCount = Math.max(0, pendingCount - 1)
+      pending.value = pendingCount > 0
+    }
+  })
   return chain
 }
 export async function start() {

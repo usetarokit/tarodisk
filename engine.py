@@ -856,9 +856,14 @@ def compare(connection, minimum, cancel, progress):
     next_update = 0
     if is_normalized(connection):
         candidates = connection.execute('''
-            SELECT f.* FROM files f WHERE f.size IN (
+            SELECT r.id,
+                   CASE WHEN substr(d.path, -1) IN ('\\', '/') THEN d.path || r.name ELSE d.path || '\\' || r.name END AS path,
+                   r.size, r.mtime, r.ctime
+            FROM files_raw r
+            JOIN folders_raw d ON d.id = r.folder_id
+            WHERE r.size IN (
                 SELECT size FROM files_raw WHERE size >= ? GROUP BY size HAVING count(*) > 1
-            ) ORDER BY f.size DESC, f.id
+            ) ORDER BY r.size DESC, r.id
         ''', (max(1, minimum),))
     else:
         candidates = connection.execute('''
@@ -1137,14 +1142,26 @@ def save_baseline(connection, destination, cancel, scan_date):
         ''')
         baseline.execute('INSERT INTO baseline_meta VALUES (?, ?)', (BASELINE_VERSION, scan_date))
         baseline.executemany('INSERT INTO baseline_roots VALUES (?)', ((path,) for path in scan_roots(connection)))
-        source = connection.execute('SELECT path, size FROM files')
-        while batch := source.fetchmany(8192):
-            if cancel is not None and cancel.is_set():
-                raise Cancelled
-            # Two paths sharing a 64-bit key is about a one-in-ten-million chance per scan; the
-            # first one wins and the other shows as new, which only affects the growth list.
-            baseline.executemany('INSERT OR IGNORE INTO baseline_files VALUES (?,?)',
-                                 [(path_key(path), size) for path, size in batch])
+        if is_normalized(connection):
+            folders = {fid: (path if path.endswith(('\\', '/')) else path + '\\')
+                       for fid, path in connection.execute('SELECT id, path FROM folders_raw')}
+            source = connection.execute('SELECT folder_id, name, size FROM files_raw')
+            while batch := source.fetchmany(8192):
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled
+                # Two paths sharing a 64-bit key is about a one-in-ten-million chance per scan; the
+                # first one wins and the other shows as new, which only affects the growth list.
+                baseline.executemany(
+                    'INSERT OR IGNORE INTO baseline_files VALUES (?,?)',
+                    [(path_key(folders[fid] + name), size) for fid, name, size in batch if fid in folders],
+                )
+        else:
+            source = connection.execute('SELECT path, size FROM files')
+            while batch := source.fetchmany(8192):
+                if cancel is not None and cancel.is_set():
+                    raise Cancelled
+                baseline.executemany('INSERT OR IGNORE INTO baseline_files VALUES (?,?)',
+                                     [(path_key(path), size) for path, size in batch])
         baseline.commit()
     finally:
         baseline.close()
@@ -1160,24 +1177,47 @@ def compare_baseline(connection, path, cancel):
         roots = [row['path'] for row in connection.execute('SELECT path FROM previous.baseline_roots ORDER BY path')]
         if roots != scan_roots(connection):
             raise ValueError(t('engine.err.baseline_roots'))
-        if meta['version'] == 1:
-            match, found = 'b.path = f.path', 'b.path'
+        if is_normalized(connection):
+            path_expr = "CASE WHEN substr(d.path, -1) IN ('\\', '/') THEN d.path || r.name ELSE d.path || '\\' || r.name END"
+            if meta['version'] == 1:
+                match, found = f'b.path = ({path_expr})', 'b.path'
+            else:
+                connection.create_function('path_key', 1, path_key, deterministic=True)
+                connection.execute('PRAGMA previous.cache_size=-131072')  # lookups go in random key order
+                match, found = f'b.key = path_key({path_expr})', 'b.key'
+            with connection:
+                connection.execute('DELETE FROM growth')
+                connection.execute(f'''
+                    INSERT INTO growth
+                    SELECT r.id, coalesce(b.size, 0), r.size - coalesce(b.size, 0),
+                           CASE WHEN {found} IS NULL THEN 'new' WHEN r.size > b.size THEN 'grown' ELSE 'shrunk' END
+                    FROM files_raw r
+                    JOIN folders_raw d ON d.id = r.folder_id
+                    LEFT JOIN previous.baseline_files b ON {match}
+                    WHERE {found} IS NULL OR b.size != r.size
+                ''')
+                count, grown, smaller = connection.execute('''
+                    SELECT count(*), coalesce(sum(max(delta, 0)), 0), coalesce(sum(min(delta, 0)), 0) FROM growth
+                ''').fetchone()
         else:
-            connection.create_function('path_key', 1, path_key, deterministic=True)
-            connection.execute('PRAGMA previous.cache_size=-131072')  # lookups go in random key order
-            match, found = 'b.key = path_key(f.path)', 'b.key'
-        with connection:
-            connection.execute('DELETE FROM growth')
-            connection.execute(f'''
-                INSERT INTO growth
-                SELECT f.id, coalesce(b.size, 0), f.size - coalesce(b.size, 0),
-                       CASE WHEN {found} IS NULL THEN 'new' WHEN f.size > b.size THEN 'grown' ELSE 'shrunk' END
-                FROM files f LEFT JOIN previous.baseline_files b ON {match}
-                WHERE {found} IS NULL OR b.size != f.size
-            ''')
-            count, grown, smaller = connection.execute('''
-                SELECT count(*), coalesce(sum(max(delta, 0)), 0), coalesce(sum(min(delta, 0)), 0) FROM growth
-            ''').fetchone()
+            if meta['version'] == 1:
+                match, found = 'b.path = f.path', 'b.path'
+            else:
+                connection.create_function('path_key', 1, path_key, deterministic=True)
+                connection.execute('PRAGMA previous.cache_size=-131072')  # lookups go in random key order
+                match, found = 'b.key = path_key(f.path)', 'b.key'
+            with connection:
+                connection.execute('DELETE FROM growth')
+                connection.execute(f'''
+                    INSERT INTO growth
+                    SELECT f.id, coalesce(b.size, 0), f.size - coalesce(b.size, 0),
+                           CASE WHEN {found} IS NULL THEN 'new' WHEN f.size > b.size THEN 'grown' ELSE 'shrunk' END
+                    FROM files f LEFT JOIN previous.baseline_files b ON {match}
+                    WHERE {found} IS NULL OR b.size != f.size
+                ''')
+                count, grown, smaller = connection.execute('''
+                    SELECT count(*), coalesce(sum(max(delta, 0)), 0), coalesce(sum(min(delta, 0)), 0) FROM growth
+                ''').fetchone()
         return meta['captured'], count, grown, smaller
     except sqlite3.Error as error:
         if cancel.is_set():
@@ -1195,10 +1235,11 @@ def growth_top(connection, limit=8):
     """
     red = verdict.db_values(verdict.RED)
     game = "f.kind = 'game' AND f.advice IN (?, ?)"
-    entries = [{'name': row['name'], 'path': row['path'], 'folder': None, 'what': row['what'] or '', 'count': 1,
+    entries = [{'name': row['name'], 'path': row['path'], 'folder': None, 'what': row['what'] or '',
+                'reason': row['reason'] or '', 'count': 1,
                 'delta': row['delta'], 'previous': row['previous'], 'size': row['size']}
                for row in connection.execute(f'''
-                   SELECT f.name, f.path, f.what, f.size, g.delta, g.previous FROM growth g JOIN files f ON f.id = g.id
+                   SELECT f.name, f.path, f.what, f.reason, f.size, g.delta, g.previous FROM growth g JOIN files f ON f.id = g.id
                    WHERE NOT ({game}) ORDER BY abs(g.delta) DESC LIMIT ?''', (*red, limit))]
     for row in connection.execute(f'''
             SELECT f.what, min(f.name) AS name, min(f.path) AS low, max(f.path) AS high, count(*) AS count,
@@ -1212,7 +1253,8 @@ def growth_top(connection, limit=8):
             except ValueError:  # the same game on two drives
                 folder = ''
         entries.append({'name': row['name'], 'path': row['low'], 'folder': folder, 'what': row['what'] or '',
-                        'count': row['count'], 'delta': row['delta'], 'previous': row['previous'], 'size': row['size']})
+                        'reason': '', 'count': row['count'], 'delta': row['delta'], 'previous': row['previous'],
+                        'size': row['size']})
     return sorted(entries, key=lambda entry: abs(entry['delta']), reverse=True)[:limit]
 
 
@@ -1241,24 +1283,44 @@ def cleanup_plan(connection, volume, target, cancel, allocation, progress=None):
                 LEFT JOIN strings sr ON sr.id = r.reason_id
                 WHERE r.advice IN (?, ?) AND r.size >= ? AND d.path >= ? AND d.path < ?
                 ORDER BY r.size DESC, r.id''', (*green_vals, PLAN_MINIMUM, low, high)).fetchall()
+            # One kept copy per duplicate group: prefer a copy on another volume, then a protected one, then the oldest.
+            path_expr = "CASE WHEN substr(d.path, -1) IN ('\\', '/') THEN d.path || r.name ELSE d.path || '\\' || r.name END"
+            copies = connection.execute(f'''
+                WITH grouped AS MATERIALIZED (
+                    SELECT r.id, {path_expr} AS path,
+                           d.path AS folder, r.name, r.ext, r.kind, sw.val AS what, r.advice, sr.val AS reason,
+                           r.size, r.mtime, r.ctime, dup.digest, dup.links,
+                           first_value({path_expr}) OVER (
+                               PARTITION BY dup.digest
+                               ORDER BY CASE WHEN NOT (({path_expr}) >= ? AND ({path_expr}) < ?) THEN 0
+                                             WHEN dup.links <> 1 OR r.advice NOT IN (?, ?, ?, ?) THEN 1 ELSE 2 END,
+                                        r.mtime, {path_expr}) AS keep
+                    FROM duplicates dup
+                    CROSS JOIN files_raw r ON r.id = dup.id
+                    JOIN folders_raw d ON d.id = r.folder_id
+                    LEFT JOIN strings sw ON sw.id = r.what_id
+                    LEFT JOIN strings sr ON sr.id = r.reason_id)
+                SELECT *, 'duplicate' AS action FROM grouped
+                WHERE advice IN (?, ?) AND path <> keep AND path >= ? AND path < ?
+                ORDER BY size DESC, id''', (low, high, *green_vals, *amber_vals, *amber_vals, low, high)).fetchall()
         else:
             deletable = connection.execute('''
                 SELECT f.*, NULL AS keep, 'deletable' AS action FROM files f
                 WHERE f.advice IN (?, ?) AND f.path >= ? AND f.path < ? AND f.size >= ?
                 ORDER BY f.size DESC, f.id''', (*green_vals, low, high, PLAN_MINIMUM)).fetchall()
-        # One kept copy per duplicate group: prefer a copy on another volume, then a protected one, then the oldest.
-        copies = connection.execute('''
-            WITH grouped AS MATERIALIZED (
-                SELECT f.*, d.digest, d.links,
-                       first_value(f.path) OVER (
-                           PARTITION BY d.digest
-                           ORDER BY CASE WHEN NOT (f.path >= ? AND f.path < ?) THEN 0
-                                         WHEN d.links <> 1 OR f.advice NOT IN (?, ?, ?, ?) THEN 1 ELSE 2 END,
-                                    f.mtime, f.path) AS keep
-                FROM duplicates d JOIN files f ON f.id=d.id)
-            SELECT *, 'duplicate' AS action FROM grouped
-            WHERE advice IN (?, ?) AND path <> keep AND path >= ? AND path < ?
-            ORDER BY size DESC, id''', (low, high, *green_vals, *amber_vals, *amber_vals, low, high)).fetchall()
+            # One kept copy per duplicate group: prefer a copy on another volume, then a protected one, then the oldest.
+            copies = connection.execute('''
+                WITH grouped AS MATERIALIZED (
+                    SELECT f.*, d.digest, d.links,
+                           first_value(f.path) OVER (
+                               PARTITION BY d.digest
+                               ORDER BY CASE WHEN NOT (f.path >= ? AND f.path < ?) THEN 0
+                                             WHEN d.links <> 1 OR f.advice NOT IN (?, ?, ?, ?) THEN 1 ELSE 2 END,
+                                        f.mtime, f.path) AS keep
+                    FROM duplicates d JOIN files f ON f.id=d.id)
+                SELECT *, 'duplicate' AS action FROM grouped
+                WHERE advice IN (?, ?) AND path <> keep AND path >= ? AND path < ?
+                ORDER BY size DESC, id''', (low, high, *green_vals, *amber_vals, *amber_vals, low, high)).fetchall()
     except sqlite3.OperationalError as error:
         if cancel.is_set():
             raise Cancelled from error

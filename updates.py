@@ -86,12 +86,15 @@ def _allowed_url(url, fallback='https://tarokit.com/'):
         parsed = urllib.parse.urlparse(url)
     except ValueError:
         return fallback
-    if parsed.scheme != 'https':
+    if parsed.scheme != 'https' or parsed.username is not None or parsed.password is not None:
+        return fallback
+    if '\\' in parsed.path or '..' in parsed.path.split('/'):
         return fallback
     host = (parsed.hostname or '').lower()
     if host in _ALLOWED_HOSTS:
         return url
-    if host == 'github.com' and parsed.path.startswith(('/usetarokit/tarodisk', '/usetarokit/disk-inspector')):
+    repo_prefixes = ('/usetarokit/tarodisk', '/usetarokit/disk-inspector')
+    if host == 'github.com' and (parsed.path in repo_prefixes or parsed.path.startswith(tuple(p + '/' for p in repo_prefixes))):
         return url
     return fallback
 

@@ -24,7 +24,7 @@ FOLDER_KINDS = {
     'animatediff_motion_lora': 'lora',
     'vae': 'vae', 'vae_approx': 'vae',
     'clip': 'text_encoder', 'text_encoders': 'text_encoder', 'text_encoder': 'text_encoder',
-    'controlnet': 'control', 'model_patches': 'control', 'ipadapter': 'control', 'style_models': 'control',
+    'controlnet': 'control', 't2i_adapter': 'control', 'model_patches': 'control', 'ipadapter': 'control', 'style_models': 'control',
     'pulid': 'control', 'photomaker': 'control', 'gligen': 'control', 'animatediff_models': 'control',
     'instantid': 'control',
     'upscale_models': 'upscale', 'latent_upscale_models': 'upscale', 'frame_interpolation': 'upscale',
@@ -51,6 +51,7 @@ FAMILY_RULES = (
     ('Qwen', 'llm', r'qwen'),
     # MiniMax makes video, music and language models.
     ('MiniMax Music', 'music', r'minimax[ ._-]?music'),
+    ('MiniMax H3 Image', 'image', r'(?:minimax|p)[ ._-]?h3[ ._-]?image'),
     ('MiniMax H3', 'video', r'minimax[ ._-]?h3|max[ ._-]?h3(?![0-9])'),
     ('MiniMax', 'llm', r'minimax'),
     # Add-ons that name the model they are built for.
@@ -66,6 +67,8 @@ FAMILY_RULES = (
     ('Mochi', 'video', r'mochi[ ._-]?1|genmo'),
     ('Stable Video Diffusion', 'video', r'stable[ ._-]?video|^svd[ ._-]'),
     ('Cosmos', 'video', r'(?<![a-z])cosmos'),
+    ('StepVideo', 'video', r'step[ ._-]?video'),
+    ('SkyReels', 'video', r'skyreels'),
     # 3D.
     ('Hunyuan3D', 'model3d', r'hunyuan[ ._-]?3d'),
     ('TRELLIS', 'model3d', r'trellis'),
@@ -88,6 +91,8 @@ FAMILY_RULES = (
     ('LongCat-Image', 'image', r'longcat[ ._-]?image'),
     ('GLM-Image', 'image', r'glm[ ._-]?image'),
     ('FireRed-Image', 'image', r'firered[ ._-]?image'),
+    ('MOSS-Image', 'image', r'moss[ ._-]?image'),
+    ('Fibo', 'image', r'(?<![a-z])fibo(?![a-z])'),
     ('Ideogram', 'image', r'ideogram'),
     ('Kandinsky', '', r'kandinsky'),
     ('Stable Cascade', 'image', r'stable[ ._-]?cascade'),
@@ -123,6 +128,7 @@ FAMILY_RULES = (
     ('Piper', 'tts', r'(?<![a-z])piper(?![a-z])'),
     ('MeloTTS', 'tts', r'melotts'),
     ('Parler-TTS', 'tts', r'parler'),
+    ('Phonon', 'tts', r'(?<![a-z])phonon(?![a-z])'),
     ('Demucs', 'audio', r'demucs|^955717e8-8726e21a'),
     ('Silero', 'audio', r'silero'),
     ('pyannote', 'audio', r'pyannote'),
@@ -136,6 +142,8 @@ FAMILY_RULES = (
     ('GTE', 'embed', r'(?<![a-z])gte[ ._-]'),
     ('Jina', 'embed', r'(?<![a-z])jina'),
     ('Arctic Embed', 'embed', r'arctic[ ._-]?embed'),
+    ('ModernBERT', 'embed', r'modern[ ._-]?bert'),
+    ('EuroBERT', 'embed', r'euro[ ._-]?bert'),
     # Language models.
     ('Gemma', 'llm', r'gemma'),
     ('Llama', 'llm', r'(?<!o)llama'),
@@ -155,6 +163,7 @@ FAMILY_RULES = (
     ('LFM', 'llm', r'(?<![a-z])lfm[ ._-]?[0-9]'),
     ('ERNIE', 'llm', r'(?<![a-z])ernie'),
     ('Yi', 'llm', r'(?<![a-z])yi-[0-9]'),
+    ('PLaMo', 'llm', r'(?<![a-z])plamo'),
     # Vision, detection and restoration.
     ('SigLIP', 'vision', r'siglip'),
     ('CLIP', 'vision', r'(?<![a-z])clip(?![a-z])'),

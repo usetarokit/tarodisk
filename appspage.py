@@ -322,7 +322,9 @@ class InstalledApps(Page):
         if not item or not item.path:
             return
         try:
-            os.startfile(item.path)
+            if not os.path.isdir(item.path):
+                raise NotADirectoryError(item.path)
+            os.startfile(item.path, 'explore')
         except OSError as error:
             messagebox.showerror(t('dialog.cannot_open'), str(error), parent=self.root)
 
@@ -494,7 +496,9 @@ class InstalledApps(Page):
             entry = rows.get(tree.focus())
             if entry:
                 try:
-                    os.startfile(entry.path)
+                    if not os.path.isdir(entry.path):
+                        raise NotADirectoryError(entry.path)
+                    os.startfile(entry.path, 'explore')
                 except OSError as error:
                     messagebox.showerror(t('dialog.cannot_open'), str(error), parent=dialog)
 

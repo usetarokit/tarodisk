@@ -30,6 +30,30 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertEqual(self.control.request('snapshot', {})['state']['mode'], 'overview')
         self.assertIn('catalog', self.control.request('bootstrap', {}))
 
+    def test_cancelled_close_does_not_lock_bridge_when_cleanup_finishes(self):
+        class FakePipe:
+            def __init__(self, control):
+                self.control = control
+                self.last = None
+
+            def send_bytes(self, data):
+                import json
+                name, args = json.loads(data)
+                self.last = json.dumps(self.control.request(name, args)).encode()
+
+            def recv_bytes(self):
+                return self.last
+
+        self.app.busy_anywhere.return_value = False
+        bridge = web_desktop.Bridge(FakePipe(self.control))
+        self.assertEqual(bridge.request('close', {}), {'closing': False})
+        self.assertFalse(bridge._closing)
+        self.assertEqual(bridge.request('snapshot', {})['state']['mode'], 'dashboard')
+
+        self.app.close.side_effect = lambda: setattr(self.app, 'closing', True)
+        self.assertEqual(bridge.request('close', {}), {'closing': True})
+        self.assertTrue(bridge._closing)
+
     def test_native_grab_blocks_navigation_and_close(self):
         dialog = self.app.root.grab_current.return_value = Mock()
         for action in ('close', 'navigate', 'drive'):
@@ -221,6 +245,77 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertAlmostEqual(ratios['g1'], 0.92, places=3)
         self.assertAlmostEqual(ratios['g2'], 0.46, places=3)
         self.assertEqual(ratios['g3'], 0)
+
+    def test_management_preview_collects_eligible_files_and_validates_reveal_ids(self):
+        import os
+        import time
+        import web_management
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old_big = root / 'old-big.bin'
+            old_small = root / 'old-small.bin'
+            fresh = root / 'fresh.bin'
+            old_big.write_bytes(b'a' * 2048)
+            old_small.write_bytes(b'b' * 512)
+            fresh.write_bytes(b'c' * 4096)
+            ten_days_ago = time.time() - 10 * 86400
+            os.utime(old_big, (ten_days_ago, ten_days_ago))
+            os.utime(old_small, (ten_days_ago, ten_days_ago))
+
+            preview = web_management._collect_preview([str(root)], min_age_days=7, limit=1)
+            self.assertEqual(preview['totalFiles'], 2)
+            self.assertTrue(preview['truncated'])
+            self.assertEqual([Path(item['path']).name for item in preview['items']], ['old-big.bin'])
+
+            class FakeTree:
+                def get_children(self, _item=''):
+                    return ['t1']
+                def focus(self):
+                    return 't1'
+
+            target = SimpleNamespace(key='app_updaters', min_age_days=7)
+            measured = SimpleNamespace(roots=[str(root)])
+            page = SimpleNamespace(
+                busy=False,
+                events=SimpleNamespace(empty=lambda: True),
+                tree=FakeTree(),
+                groups={'g1': 'grp'},
+                items={'t1': target},
+                measures={'app_updaters': measured},
+                found={'t1': SimpleNamespace(path=str(root))},
+            )
+            fake_app = SimpleNamespace(active_page='quick', closing=False, pages={'quick': page, 'projects': page})
+            res_quick = web_management.action(fake_app, 'preview', {'mode': 'quick'})
+            self.assertEqual(res_quick['totalFiles'], 2)
+            self.assertEqual(len(res_quick['items']), 2)
+            self.assertEqual(Path(res_quick['items'][0]['path']).name, 'old-big.bin')
+
+            fake_app.active_page = 'projects'
+            res_proj = web_management.action(fake_app, 'preview', {'mode': 'projects'})
+            self.assertEqual(res_proj['totalFiles'], 3)
+            with patch.object(web_management.windows, 'reveal') as reveal:
+                web_management.action(fake_app, 'revealPreview', {'mode': 'projects', 'value': 'bogus'})
+                reveal.assert_not_called()
+                web_management.action(fake_app, 'revealPreview', {'mode': 'projects', 'value': '0'})
+                reveal.assert_called_once_with(str(fresh), directory=False)
+
+    def test_bridge_grants_foreground_for_actions_not_polling(self):
+        class FakePipe:
+            def __init__(self):
+                self.calls = []
+            def send_bytes(self, data):
+                self.calls.append(json.loads(data))
+            def recv_bytes(self):
+                return b'{}'
+
+        bridge = web_desktop.Bridge(FakePipe())
+        with patch.object(web_desktop.windows, 'allow_foreground') as allow:
+            bridge.request('snapshot', {})
+            allow.assert_not_called()
+            bridge.request('management.reveal', {'mode': 'quick'})
+            allow.assert_called_once_with()
 
     def test_vue_translation_keys(self):
         catalog = i18n._load_json('zh-tw')

@@ -1,10 +1,17 @@
 """Tk-thread adapter for the Vue storage management pages."""
 
 import json
+import os
+import stat
+import time
+from datetime import datetime
+from pathlib import Path
 
+import askai
 import charts
 import cleaners
 import devpages
+import windows
 from i18n import t
 
 
@@ -155,33 +162,196 @@ def _option(value, source):
             'options': [{'value': code, 'label': label} for code, label in source]}
 
 
+def _collect_preview(roots, *, min_age_days=0, limit=80, max_entries=2500, timeout_s=0.45):
+    """Read-only bounded inventory of the largest eligible files under roots."""
+    cutoff = time.time() - min_age_days * cleaners.DAY if min_age_days else None
+    deadline = time.monotonic() + timeout_s
+    entries = []
+    stack = []
+    total_files = 0
+    total_size = 0
+    scanned = 0
+    truncated = False
+
+    for root in roots:
+        if not root:
+            continue
+        try:
+            meta = os.lstat(cleaners.extended(root))
+        except OSError:
+            continue
+        if cleaners.unsafe(meta):
+            continue
+        if stat.S_ISREG(meta.st_mode):
+            if cutoff is None or meta.st_mtime <= cutoff:
+                total_files += 1
+                total_size += meta.st_size
+                entries.append((meta.st_size, meta.st_mtime, root))
+        elif stat.S_ISDIR(meta.st_mode):
+            stack.append(root)
+
+    while stack and not truncated:
+        if time.monotonic() >= deadline:
+            truncated = True
+            break
+        folder = stack.pop()
+        try:
+            with os.scandir(cleaners.extended(folder)) as it:
+                for entry in it:
+                    scanned += 1
+                    if scanned > max_entries or time.monotonic() >= deadline:
+                        truncated = True
+                        break
+                    try:
+                        meta = entry.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if cleaners.unsafe(meta):
+                        continue
+                    if stat.S_ISDIR(meta.st_mode):
+                        stack.append(entry.path)
+                    elif stat.S_ISREG(meta.st_mode) and (cutoff is None or meta.st_mtime <= cutoff):
+                        total_files += 1
+                        total_size += meta.st_size
+                        entries.append((meta.st_size, meta.st_mtime, cleaners.plain_path(entry.path)))
+        except OSError:
+            continue
+
+    if len(entries) > limit:
+        truncated = True
+    entries.sort(key=lambda item: (-item[0], item[2]))
+    items = [
+        {
+            'id': str(idx),
+            'path': path,
+            'size': devpages.pretty(size),
+            'mtime': datetime.fromtimestamp(mtime).strftime('%Y-%m-%d') if mtime > 0 else '—',
+            'isDir': False,
+        }
+        for idx, (size, mtime, path) in enumerate(entries[:limit])
+    ]
+    return {
+        'totalFiles': total_files,
+        'totalSize': devpages.pretty(total_size),
+        'truncated': truncated,
+        'items': items,
+    }
+
+
+def _preview_items(page, mode, focus):
+    data = {'totalFiles': 0, 'totalSize': '0 B', 'truncated': False, 'items': []}
+    if mode == 'quick':
+        target = page.items.get(focus)
+        if target is not None and target.key != 'recyclebin':
+            measured = page.measures.get(target.key)
+            roots = list(measured.roots) if measured and measured.roots else [p for p, _ in cleaners.resolve(target)]
+            data = _collect_preview(roots, min_age_days=target.min_age_days)
+    elif mode == 'projects':
+        item = page.found.get(focus)
+        if item is not None:
+            data = _collect_preview([item.path])
+    elif mode == 'ai':
+        item = page.found.get(focus)
+        if item is not None:
+            if item.remove == 'ollama':
+                data = {
+                    'totalFiles': 1,
+                    'totalSize': devpages.pretty(item.size),
+                    'truncated': False,
+                    'items': [{
+                        'id': '0',
+                        'path': item.path,
+                        'size': devpages.pretty(item.size),
+                        'mtime': datetime.fromtimestamp(item.mtime).strftime('%Y-%m-%d') if item.mtime > 0 else '—',
+                        'isDir': False,
+                    }],
+                }
+            else:
+                data = _collect_preview([item.path])
+    elif mode in ('apps', 'games'):
+        item = page.found.get(focus)
+        if item is not None and item.path:
+            data = _collect_preview([item.path])
+    page._web_preview_paths = (focus, {entry['id']: entry['path'] for entry in data['items']})
+    page._web_preview_sizes = (focus, {entry['id']: entry['size'] for entry in data['items']})
+    return {'focus': focus, **data}
+
+
+def _ask_ai_payload(page, mode, focus):
+    detail = getattr(page, 'detail', None)
+    detail_text = detail.cget('text') if detail is not None and mode != 'history' else ''
+    if mode == 'quick':
+        target = page.items.get(focus)
+        if target is None:
+            return None
+        measured = page.measures.get(target.key)
+        roots = list(measured.roots) if measured and measured.roots else [p for p, _ in cleaners.resolve(target)]
+        path = roots[0] if roots else target.key
+        size_text = devpages.pretty(measured.size) if measured and measured.size is not None else '—'
+        advice = t('level.safe' if target.safety == cleaners.SAFE else 'level.cost' if target.safety == cleaners.COST else 'level.info')
+        return (target.name, path, size_text, t('nav.quick'), advice, detail_text)
+    if mode == 'projects':
+        item = page.found.get(focus)
+        if item is None:
+            return None
+        return (Path(item.path).name or item.path, item.path, devpages.pretty(item.size),
+                getattr(item, 'kind', '') or t('nav.projects'), '', detail_text)
+    if mode == 'ai':
+        item = page.found.get(focus)
+        if item is None:
+            return None
+        return (getattr(item, 'name', '') or Path(item.path).name, item.path, devpages.pretty(item.size),
+                getattr(item, 'source', '') or t('nav.ai'), '', detail_text)
+    if mode == 'apps':
+        item = page.found.get(focus)
+        if item is None:
+            return None
+        size_text = devpages.pretty(item.size) if getattr(item, 'size', None) else '—'
+        return (getattr(item, 'name', ''), getattr(item, 'path', '') or getattr(item, 'name', ''),
+                size_text, getattr(item, 'publisher', '') or t('nav.apps'), '', detail_text)
+    if mode == 'games':
+        item = page.found.get(focus)
+        if item is None:
+            return None
+        size_text = devpages.pretty(item.size) if getattr(item, 'size', None) else '—'
+        return (getattr(item, 'name', ''), getattr(item, 'path', '') or getattr(item, 'name', ''),
+                size_text, getattr(item, 'platform', '') or t('nav.games'), '', detail_text)
+    return None
+
+
 def _page_fields(page, mode, focus):
     if mode == 'quick':
         target = page.items.get(focus)
         measured = page.measures.get(target.key) if target else None
         return {'admin': page.admin, 'canApply': _enabled(page.clean_button),
-                'canReveal': bool(measured and measured.roots)}
+                'canReveal': bool(measured and measured.roots),
+                'canPreview': bool(target and target.key != 'recyclebin' and measured and measured.roots),
+                'canAskAi': target is not None}
     if mode == 'projects':
         return {'scope': page.root_path.get(), 'days': page.days.get(),
-                'canApply': _enabled(page.delete_button), 'canReveal': bool(focus)}
+                'canApply': _enabled(page.delete_button), 'canReveal': bool(focus),
+                'canPreview': bool(focus), 'canAskAi': page.found.get(focus) is not None}
     if mode == 'ai':
         opts = [option for option in page._filter_options if option[0] != 'ComfyUI / SD' or not page.hide_comfy.get()]
         groups = [(code, label) for label, code in page._label_to_mode.items()]
         return {'hideComfy': page.hide_comfy.get(), 'grouped': page.group is not None,
                 'filter': _option(page.filter, opts), 'group': _option(page.group_mode, groups),
-                'canApply': _enabled(page.delete_button), 'canReveal': bool(focus)}
+                'canApply': _enabled(page.delete_button), 'canReveal': bool(focus),
+                'canPreview': bool(focus), 'canAskAi': page.found.get(focus) is not None}
     if mode == 'games':
         return {'platform': _option(page.platform_filter, page._platform_options),
                 'drive': _option(page.drive_filter, page._drive_options),
                 'view': _option(page.chart_mode, page._chart_modes),
                 'lookup': _enabled(page.lookup_button), 'lookupLabel': page.lookup_button.cget('text'),
-                'canReveal': bool(focus), 'canUninstall': bool(focus)}
+                'canReveal': bool(focus), 'canUninstall': bool(focus), 'canPreview': bool(focus),
+                'canAskAi': page.found.get(focus) is not None}
     if mode == 'apps':
         item = page.found.get(focus)
         return {'admin': page.admin, 'query': page.query.get(), 'filter': _option(page.filter, page._filters),
                 'note': page.usage_note.cget('text'), 'canReveal': bool(item and item.path),
-                'canUninstall': bool(item and _enabled(page.uninstall_button))}
-    return {'canClear': bool(page.entries)}
+                'canUninstall': bool(item and _enabled(page.uninstall_button)),
+                'canPreview': bool(item and item.path), 'canAskAi': item is not None}
+    return {'canClear': bool(page.entries), 'canAskAi': False}
 
 
 def snapshot(app):
@@ -319,6 +489,36 @@ def action(app, name, args):
         app.relaunch_as_admin()
     elif name == 'reveal' and mode != 'history' and focus in ids:
         page.reveal()
+    elif name == 'preview' and mode != 'history' and focus in ids:
+        return _preview_items(page, mode, focus)
+    elif name == 'revealPreview' and mode != 'history' and isinstance(value, str):
+        saved_focus, mapping = getattr(page, '_web_preview_paths', ('', {}))
+        target_path = mapping.get(value) if saved_focus == focus else None
+        if target_path:
+            try:
+                windows.reveal(target_path, directory=os.path.isdir(target_path))
+            except OSError:
+                pass
+    elif name == 'askAi' and mode != 'history' and focus in ids:
+        provider = args.get('provider')
+        if provider is None or (isinstance(provider, str) and provider in askai.PROVIDER_IDS):
+            payload = _ask_ai_payload(page, mode, focus)
+            if payload is not None:
+                return {'notice': app.ask_ai_item(*payload, provider=provider)}
+    elif name == 'askAiPreview' and mode != 'history' and isinstance(value, str):
+        provider = args.get('provider')
+        if provider is None or (isinstance(provider, str) and provider in askai.PROVIDER_IDS):
+            saved_focus, mapping = getattr(page, '_web_preview_paths', ('', {}))
+            size_focus, size_mapping = getattr(page, '_web_preview_sizes', ('', {}))
+            target_path = mapping.get(value) if saved_focus == focus else None
+            size_text = size_mapping.get(value, '—') if size_focus == focus else '—'
+            if target_path:
+                return {'notice': app.ask_ai_item(
+                    os.path.basename(target_path) or target_path,
+                    target_path,
+                    size_text,
+                    provider=provider,
+                )}
     elif name == 'apply' and mode in CHECKABLE:
         (page.clean if mode == 'quick' else page.delete)()
     elif name == 'check' and type(value) is bool and mode in CHECKABLE:

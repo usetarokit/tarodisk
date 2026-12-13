@@ -3,6 +3,7 @@
 import re
 from pathlib import Path
 
+import askai
 import charts
 import comfy
 import engine
@@ -402,7 +403,7 @@ def action(app, name, args):
                 if entry := view.targets.get(key):
                     callback, params, named = entry
                     callback(*params, **named)
-    elif name in ('open', 'activate', 'keep', 'previewRecycle', 'modelTick', 'memoryInfo', 'virtualMemory'):
+    elif name in ('open', 'activate', 'keep', 'previewRecycle', 'modelTick', 'memoryInfo', 'virtualMemory', 'askAi'):
         rows = select(app, args)
         if rows:
             row = rows[0]
@@ -410,6 +411,10 @@ def action(app, name, args):
                 app.open_selection()
             elif name == 'keep':
                 app.open_keep()
+            elif name == 'askAi' and len(rows) == 1 and mode != 'issues' and 'path' in row.keys() and row['path']:
+                provider = args.get('provider')
+                if provider is None or (isinstance(provider, str) and provider in askai.PROVIDER_IDS):
+                    return {'notice': app.ask_ai_selection(provider)}
             elif name == 'activate' and len(rows) == 1:
                 if mode == 'overview':
                     app.open_folder(row['path'])

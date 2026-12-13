@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+import comfy
 import comfyclean
 
 
@@ -86,6 +87,27 @@ class RecycleUnusedTests(unittest.TestCase):
         (self.flows / 'base.json').unlink()
         removed, errors = self.run_cleanup([self.old])
         self.assertEqual((removed, len(errors), self.recycled), ([], 1, []))
+
+    def test_workflow_models_extracts_nested_subgraphs_properties_and_pt2(self):
+        doc = {
+            'nodes': [
+                {'properties': {'models': [{'name': 'wan2.2_t2v_14b_fp8.safetensors'}]}},
+            ],
+            'definitions': {
+                'subgraphs': [
+                    {'nodes': [{'widgets_values': ['whisper_audio_encoder.pt2']}]},
+                ],
+            },
+        }
+        recognized, keys = comfy.workflow_models(doc)
+        self.assertTrue(recognized)
+        self.assertEqual(keys, {'wan2.2_t2v_14b_fp8.safetensors', 'whisper_audio_encoder.pt2'})
+
+    def test_looks_like_models_recognizes_modern_comfy_folders(self):
+        models_dir = self.root / 'standalone_models'
+        (models_dir / 'audio_encoders').mkdir(parents=True)
+        (models_dir / 'model_patches').mkdir(parents=True)
+        self.assertTrue(comfy.looks_like_models(models_dir))
 
 
 if __name__ == '__main__':

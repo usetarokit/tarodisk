@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { act, appearance, state, t } from './bridge'
 import { ExternalLink, Monitor, Moon, Sun, Trash2, Languages, Database, SlidersHorizontal, FolderOpen, ShieldCheck, Heart } from 'lucide-vue-next'
 import logo from '../../assets/disk-inspector.png'
 const props = defineProps<{mode:string,data:any}>()
 const defaults = ref<string[]>([...(props.data.values ?? [])])
+watch(() => props.data.values, values => {
+  if (Array.isArray(values)) defaults.value = [...values]
+})
 const options = [{code:'system',icon:Monitor},{code:'light',icon:Sun},{code:'dark',icon:Moon}]
 const fields = ['settings.large_gb','settings.dupe_gb','settings.old_days']
 const setting = (key:string,value?:any) => act('settings.'+key, {value})
 async function reset() {
   await setting('reset')
-  defaults.value = [...state.value.data.values]
+  if (Array.isArray(state.value?.data?.values)) defaults.value = [...state.value.data.values]
 }
 </script>
 <template>
@@ -20,6 +23,8 @@ async function reset() {
       <div class="pref"><span>{{t('web.appearance')}}</span><div class="segments"><button v-for="o in options" :key="o.code" :class="{on:appearance===o.code}" @click="setting('theme',o.code)"><component :is="o.icon"/>{{t('web.'+o.code)}}</button></div></div>
       <label class="pref">{{t('lang.label')}}<select :value="data.language" :disabled="state.busy" @change="setting('language',($event.target as HTMLSelectElement).value)">
         <option v-for="[code,label] in data.languages" :key="code" :value="code">{{label}}</option></select></label>
+      <label class="pref">{{t('settings.ai_provider')}}<select :value="data.aiProvider" @change="setting('aiProvider',($event.target as HTMLSelectElement).value)">
+        <option v-for="[code,label] in data.aiProviders" :key="code" :value="code">{{label}}</option></select></label>
       <label class="pref">{{t('update.auto_check')}}<input type="checkbox" role="switch" :checked="data.auto" @change="setting('auto',!data.auto)"></label>
       <div class="pref"><p class="muted">{{t('update.privacy_note')}}</p><button class="btn" :disabled="state.checking" @click="act('check')">{{t('update.check_now')}}</button></div>
     </section>

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronLeft, ChevronRight,
   Copy, Database, Download, File, Files, Folder, FolderOpen, HardDrive,
   ListFilter, Play, Search, ShieldCheck, Square, Trash2, X, Zap,
 } from 'lucide-vue-next'
+import AskAiButton from './AskAiButton.vue'
 import { act, pretty, t } from './bridge'
 
 const props = defineProps<{ data: any; mode: string; busy: boolean }>()
@@ -70,10 +71,14 @@ const target = ref('')
 const volume = ref('')
 const selected = ref<string[]>([])
 const detailText = ref('')
+const askNotice = ref('')
+let askNoticeTimer = 0
 const references = ref<HTMLDialogElement>()
 const context = ref<{ tile: Tile; x: number; y: number }>()
 const largeMap = ref(false)
 const tableScroll = ref<HTMLDivElement>()
+const footerEl = ref<HTMLElement>()
+const detailEl = ref<HTMLElement>()
 const mode = computed(() => props.data?.mode || props.mode)
 const inputMode = computed(() => ['old', 'large', 'dupes'].includes(mode.value))
 const verdictMode = computed(() => ['all', 'large', 'old', 'dupes', 'downloads'].includes(mode.value))
@@ -100,22 +105,42 @@ const maps = computed(() => {
     ? [{ id: 'main', drive: undefined, items: chartItems.value, narrow: (chart.value.narrowItems ?? []) as Tile[] }]
     : []
 })
-const details = computed(() => {
-  if (detailText.value && active.value) return detailText.value
+const detailCard = computed(() => {
   if (activeRows.value.length > 1) {
-    return t('detail.multi_selected', {
-      count: activeRows.value.length,
-      size: pretty(activeRows.value.reduce((total, row) => total + row.value, 0)),
-    })
+    return {
+      tone: 'info',
+      badge: '',
+      title: t('detail.multi_selected', {
+        count: activeRows.value.length,
+        size: pretty(activeRows.value.reduce((total, row) => total + row.value, 0)),
+      }),
+      meta: '',
+      body: '',
+      notes: [] as string[],
+      path: '',
+    }
   }
   const row = active.value
-  if (!row) return ''
-  const explanation = [row.display.advice, row.display.what, row.reason].filter(Boolean).join(' · ')
-  return [explanation, row.path, row.keep && t('detail.keep', { path: row.keep }),
-    row.newer && t('detail.newer_model', { path: row.newer })].filter(Boolean).join('\n')
+  if (!row) return null
+  const badge = String(row.display.advice || row.display.status || '')
+  const title = String(row.display.what || row.display.name || row.display.path || '')
+  const name = row.display.name ? String(row.display.name) : ''
+  const size = row.display.size ? String(row.display.size) : ''
+  const meta = [name && name !== title ? name : '', size].filter(Boolean).join(' · ')
+  const body = detailText.value || row.reason || ''
+  const notes = [
+    row.keep && t('detail.keep', { path: row.keep }),
+    row.newer && t('detail.newer_model', { path: row.newer }),
+  ].filter(Boolean) as string[]
+  const path = row.path || ''
+  if (!badge && !title && !body && !notes.length && !path) return null
+  return { tone: row.tone || 'info', badge, title, meta, body, notes, path }
 })
 
 watch(() => props.data?.scope, value => { if (value != null) scope.value = value }, { immediate: true })
+watch(selected, () => {
+  askNotice.value = ''
+})
 watch([mode, () => props.data?.query], ([, value]) => { query.value = value ?? '' }, { immediate: true })
 watch([mode, () => props.data?.threshold], ([, value]) => { threshold.value = value ?? '' }, { immediate: true })
 watch(() => props.data?.planVolume, value => { volume.value = value ?? '' }, { immediate: true })
@@ -133,9 +158,11 @@ watch(() => props.data?.focusedRow, id => {
   requestAnimationFrame(() => {
     const scroll = tableScroll.value
     const row = scroll?.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`)
-    if (!scroll || !row) return
-    const offset = row.offsetTop - scroll.scrollTop
-    if (offset < 32 || offset + row.offsetHeight > scroll.clientHeight) scroll.scrollTop = row.offsetTop - 32
+    if (scroll && row) {
+      const offset = row.offsetTop - scroll.scrollTop
+      if (offset < 32 || offset + row.offsetHeight > scroll.clientHeight) scroll.scrollTop = row.offsetTop - 32
+    }
+    void scrollDetailIntoView()
   })
 })
 
@@ -174,6 +201,11 @@ function setContext(event: MouseEvent, tile: Tile) {
   }
 }
 
+async function scrollDetailIntoView() {
+  await nextTick()
+  ;(detailEl.value ?? footerEl.value)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+}
+
 async function selectRow(row: Row, extend = false, toggle = false) {
   if (extend && props.data?.supportsMulti) {
     selected.value = selected.value.includes(row.id)
@@ -183,9 +215,13 @@ async function selectRow(row: Row, extend = false, toggle = false) {
     selected.value = toggle && selected.value.includes(row.id) ? [] : [row.id]
   }
   detailText.value = ''
+  if (selected.value.length) void scrollDetailIntoView()
   if (selected.value.length === 1 && row.memory) {
     const result = await invoke('memoryInfo', { ids: [row.id] })
-    if (selected.value[0] === row.id) detailText.value = result?.detail ?? ''
+    if (selected.value[0] === row.id) {
+      detailText.value = result?.detail ?? ''
+      if (detailText.value) void scrollDetailIntoView()
+    }
   }
 }
 
@@ -196,6 +232,17 @@ function selectAll() {
 
 function rowAction(action: string, ids = selected.value) {
   return invoke(action, { ids })
+}
+
+async function askAi(provider: string) {
+  const row = active.value
+  if (!row) return
+  const result = await invoke('askAi', { ids: [row.id], provider })
+  if (result?.notice) {
+    askNotice.value = result.notice
+    clearTimeout(askNoticeTimer)
+    askNoticeTimer = window.setTimeout(() => { askNotice.value = '' }, 6000)
+  }
 }
 
 function ratio(value: number | null | undefined) {
@@ -231,7 +278,7 @@ function rowStyle(row: Row) {
 </script>
 
 <template>
-  <div v-if="data" class="explorer" @click.self="context = undefined" @keydown.esc="context = undefined">
+  <div v-if="data" class="explorer" @click="context = undefined" @keydown.esc="context = undefined">
     <section class="panel scan-controls">
       <div class="scan-first">
         <label class="field scope">
@@ -501,7 +548,7 @@ function rowStyle(row: Row) {
         </div>
       </div>
 
-      <footer class="results-footer">
+      <footer ref="footerEl" class="results-footer">
         <div class="flow row-actions">
           <button v-if="active?.reveal" class="btn mini" @click="rowAction('open')">
             <FolderOpen :size="15" /> {{ t('btn.reveal_explorer') }}
@@ -509,6 +556,7 @@ function rowStyle(row: Row) {
           <button v-if="activeRows.length && activeRows.every(row => row.recycle)" class="btn mini recycle"
             :disabled="working" @click="rowAction('previewRecycle')"><Trash2 :size="15" /> {{ t('btn.preview_recycle') }}</button>
           <button v-if="active?.keep" class="btn mini" @click="rowAction('keep')">{{ t('btn.view_keep_copy') }}</button>
+          <AskAiButton v-if="active?.reveal && active?.path" @ask="askAi" />
           <button v-if="active?.memory && active.display.name?.toString().toLowerCase() === 'pagefile.sys'" class="btn mini"
             @click="rowAction('virtualMemory')">{{ t('btn.virtual_memory') }}</button>
           <button v-if="mode === 'models' && active" class="btn mini" @click="references?.showModal()">{{ t('btn.view_references') }}</button>
@@ -528,7 +576,17 @@ function rowStyle(row: Row) {
             @click="invoke('page', { direction: 1 })"><ChevronRight :size="18" /></button>
         </div>
       </footer>
-      <p v-if="details" class="row-detail">{{ details }}</p>
+      <p v-if="askNotice" class="ask-notice" role="status">{{ askNotice }}</p>
+      <section v-if="detailCard" ref="detailEl" class="detail-card" :class="`tone-${detailCard.tone}`">
+        <div v-if="detailCard.badge || detailCard.title || detailCard.meta" class="detail-head">
+          <span v-if="detailCard.badge" class="tone detail-badge" :class="detailCard.tone"><i></i>{{ detailCard.badge }}</span>
+          <strong v-if="detailCard.title" class="detail-title">{{ detailCard.title }}</strong>
+          <span v-if="detailCard.meta" class="detail-meta">{{ detailCard.meta }}</span>
+        </div>
+        <p v-if="detailCard.body" class="detail-body">{{ detailCard.body }}</p>
+        <p v-for="note in detailCard.notes" :key="note" class="detail-note">{{ note }}</p>
+        <div v-if="detailCard.path" class="detail-path"><Folder :size="13" aria-hidden="true" /><code>{{ detailCard.path }}</code></div>
+      </section>
     </section>
 
     <dialog ref="references" class="panel references">
@@ -642,7 +700,7 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
 .bar-track.diverging::after { content: ''; position: absolute; inset: -2px auto -2px 50%; border-left: 1px solid var(--muted); }
 .bar-track i.negative { left: auto; right: 50%; background: var(--bar-teal); }
 .bar-track i.positive { left: 50%; background: var(--bar-danger); }
-.explorer-results { min-width: 0; overflow: hidden; }
+.explorer-results { min-width: 0; overflow-x: clip; overflow-y: visible; }
 .results-top { justify-content: space-between; padding: 12px 14px 7px; gap: 6px; }
 .results-top form { min-width: 0; }
 .search { display: flex; position: relative; align-items: center; color: var(--muted); max-width: 100%; }
@@ -685,8 +743,9 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
 .table-scroll tr:hover td, .table-scroll tr:focus-visible td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
 .table-scroll tr.selected td { background: color-mix(in srgb, var(--accent) 16%, transparent); }
 .table-scroll td.selection-col, .table-scroll th.selection-col { text-align: center; width: 32px; padding-inline: 8px; }
-.column-name, .column-path, .column-folder { max-width: clamp(180px, 26vw, 360px); }
-.column-what, .column-reason { max-width: clamp(160px, 20vw, 280px); }
+.column-name { max-width: clamp(135px, 15vw, 210px); }
+.column-what, .column-reason { max-width: clamp(120px, 15vw, 210px); }
+.column-path, .column-folder { min-width: 240px; max-width: clamp(320px, 46vw, 780px); }
 .cell-text { display: block; overflow: hidden; text-overflow: ellipsis; }
 .filename { font-weight: 600; color: var(--ink); }
 .filename svg { vertical-align: -3px; margin-inline-end: 5px; color: var(--accent); }
@@ -713,7 +772,22 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
 .icon-action:not(:disabled):hover { color: var(--accent); border-color: var(--accent); }
 .icon-action:disabled { opacity: .43; }
 .recycle { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 35%, var(--line)); background: color-mix(in srgb, var(--danger) 6%, var(--panel)); }
-.row-detail { margin: 0; border-top: 1px solid var(--line); padding: 9px 14px; font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; white-space: pre-line; }
+.ask-notice { margin: 0 14px 8px; color: var(--accent); font-size: 12px; }
+.detail-card { --card-tone: var(--accent); margin: 0 14px 12px; padding: 12px 14px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--card-tone) 28%, var(--line)); border-inline-start: 4px solid var(--card-tone); background: color-mix(in srgb, var(--card-tone) 7%, var(--panel)); display: grid; gap: 7px; user-select: text; }
+:global([data-theme='dark']) .detail-card { background: color-mix(in srgb, var(--card-tone) 12%, var(--panel)); }
+.detail-card.tone-green { --card-tone: var(--teal); }
+.detail-card.tone-amber { --card-tone: var(--warm); }
+.detail-card.tone-red { --card-tone: var(--danger); }
+.detail-card.tone-info { --card-tone: var(--accent); }
+.detail-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.detail-badge { font-size: 12px; padding: 3px 8px; }
+.detail-title { font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.35; }
+.detail-meta { margin-inline-start: auto; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; max-width: 100%; overflow-wrap: anywhere; }
+.detail-body { margin: 0; font-size: 13px; line-height: 1.55; color: var(--ink); white-space: pre-line; overflow-wrap: anywhere; }
+.detail-note { margin: 0; font-size: 12px; line-height: 1.45; color: var(--muted); overflow-wrap: anywhere; }
+.detail-path { display: flex; align-items: flex-start; gap: 6px; padding: 5px 8px; border-radius: 6px; background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--muted); font-size: 11.5px; line-height: 1.45; }
+.detail-path svg { flex: none; margin-top: 2px; color: var(--card-tone); }
+.detail-path code { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
 .references { width: min(570px, 92vw); padding: 17px; color: var(--ink); }
 .references::backdrop { background: #10233669; }
 .references p { font-size: 13px; max-height: 45vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }

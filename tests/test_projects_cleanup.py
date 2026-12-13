@@ -46,6 +46,33 @@ class ProjectSearchTests(unittest.TestCase):
         self.assertTrue((self.root / 'app' / 'node_modules').is_dir())
         self.assertEqual(errors, [t('projects.err_not_artifact', path=str(self.root / 'app' / 'node_modules'))])
 
+    def test_new_ecosystem_artifacts_require_sibling_markers(self):
+        cases = (
+            ('astro-site', 'package.json', ('.astro', '.nx', '.react-router')),
+            ('zig-app', 'build.zig', ('.zig-cache', 'zig-out')),
+            ('pixi-env', 'pixi.toml', ('.pixi',)),
+            ('godot-game', 'project.godot', ('.godot',)),
+            ('elixir-app', 'mix.exs', ('_build', 'deps')),
+            ('swift-pkg', 'Package.swift', ('.build',)),
+        )
+        expected = []
+        for proj_name, marker, artifacts in cases:
+            proj = self.root / proj_name
+            proj.mkdir(parents=True)
+            (proj / marker).write_text('x', encoding='utf-8')
+            for art in artifacts:
+                (proj / art).mkdir()
+                (proj / art / 'cache.bin').write_bytes(b'1')
+                expected.append(f'{proj_name}/{art}')
+
+        unmarked = self.root / 'unmarked'
+        unmarked.mkdir()
+        for art in ('.astro', '.nx', '.react-router', '.zig-cache', 'zig-out', '.pixi', '.godot', '_build', 'deps', '.build'):
+            (unmarked / art).mkdir()
+            (unmarked / art / 'keep.bin').write_bytes(b'1')
+
+        self.assertEqual(self.search(), sorted(expected))
+
 
 class CleanupTimingTests(unittest.TestCase):
     def test_the_summary_says_how_long_the_cleanup_took(self):

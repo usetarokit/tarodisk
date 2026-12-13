@@ -26,6 +26,7 @@ from i18n import t
 
 import aimodels
 import aipage
+import askai
 import charts
 import cleaners
 import comfy
@@ -233,6 +234,13 @@ def date(value):
         return str(value)
 
 
+def csv_cell(value):
+    """Neutralize spreadsheet formula triggers before writing a cell to an Excel CSV."""
+    if isinstance(value, str) and value.startswith(('=', '+', '-', '@', '\t', '\r')):
+        return "'" + value
+    return value
+
+
 def summary_type_rows(summary, sort):
     """File types table rows (kind, size, count) from the scan summary, in the table's sort order."""
     key, descending = sort
@@ -242,15 +250,33 @@ def summary_type_rows(summary, sort):
     return rows
 
 
-def count_statement(statement):
+def count_statement(statement, *, normalized=False):
     """SELECT count(*) over a page query, without the page query's final ORDER BY.
 
     Counting does not need the order, and keeping it made SQLite sort every matching file first:
-    8 s instead of 0.2 s for the 180k files of File age on a 2.4M-file scan.
+    8 s instead of 0.2 s for the 180k files of File age on a 2.4M-file scan. On normalized scans,
+    queries that do not filter on path or folder can also count files_raw directly without the
+    three LEFT JOINs inside the files view.
     """
     cut = statement.rfind(' ORDER BY ')
     if cut != -1 and cut > statement.rfind(')'):  # only the top-level sort, never one inside a subquery
         statement = statement[:cut]
+    if normalized:
+        prefixes = (
+            ('SELECT f.* FROM files f', 'SELECT f.id FROM files_raw f'),
+            ('SELECT f.*, d.digest, d.reclaim FROM duplicates d CROSS JOIN files f ON f.id=d.id',
+             'SELECT f.id FROM duplicates d CROSS JOIN files_raw f ON f.id=d.id'),
+            ('SELECT f.*, g.previous, g.delta, g.change FROM files f JOIN growth g ON f.id=g.id',
+             'SELECT f.id FROM files_raw f JOIN growth g ON f.id=g.id'),
+            ('SELECT f.*, p.rank, p.estimate, p.action, p.keep FROM files f JOIN plan p ON f.id=p.id',
+             'SELECT f.id FROM files_raw f JOIN plan p ON f.id=p.id'),
+        )
+        for old, new in prefixes:
+            if statement.startswith(old):
+                rest = statement[len(old):]
+                if not re.search(r'\binstr\s*\(|\bfolder\s*=', rest):
+                    statement = new + rest
+                break
     return f'SELECT count(*) FROM ({statement})'
 
 
@@ -615,9 +641,9 @@ class SettingsPage:
 
     def reset_defaults(self):
         self.app.large_threshold.set('0.5')
-        self.app.threshold.set('1')
+        self.app.threshold.set('0.5')
         self.app.days.set('365')
-        i18n.update_settings(large_threshold_gb='0.5', dupe_threshold_gb='1', old_days='365')
+        i18n.update_settings(large_threshold_gb='0.5', dupe_threshold_gb='0.5', old_days='365')
         self.defaults_feedback.set(t('settings.defaults_reset'))
 
     def ensure(self):
@@ -633,6 +659,7 @@ class App:
         self.index_directory = Path(index_directory)
         self.database = None
         self.summary_rows = None  # pre-added chart totals for self.database (scansummary), or None
+        self.summary_token = 0
         self.db = None
         self.pending_database = None
         self.pending_preview = None
@@ -664,6 +691,7 @@ class App:
         self.view_connection = None
         self.loading_count = False
         self.download_cache = (None, [])
+        self.download_root_sources = []
         self.drive_list = windows.drives()
         self.volume_labels = {path: windows.volume_label(path) for path, _ in self.drive_list}
         self.cancel = threading.Event()
@@ -695,7 +723,7 @@ class App:
         self.scope_trace_id = None
         self.fast_scan = tk.BooleanVar(value=bool(saved_settings.get('fast_scan', True)))
         self.selected_folder = ''
-        self.threshold = tk.StringVar(value=str(saved_settings.get('dupe_threshold_gb', '1')))
+        self.threshold = tk.StringVar(value=str(saved_settings.get('dupe_threshold_gb', '0.5')))
         self.days = tk.StringVar(value=str(saved_settings.get('old_days', '365')))
         self.search = tk.StringVar()
         self.query_text = ''
@@ -959,6 +987,15 @@ class App:
         self.folder_button.pack(side='left')
         self.keep_button = button(actions, t('btn.view_keep_copy'), self.open_keep)
         self.keep_button.pack(side='left')
+        self.ask_ai_button = ttk.Menubutton(actions, text=t('btn.ask_ai'))
+        ask_menu = tk.Menu(self.ask_ai_button, tearoff=False)
+        for pid, plabel, _, prefilled in askai.PROVIDERS:
+            entry_label = plabel if prefilled else f'{plabel} ({t("askai.gemini_hint")})'
+            ask_menu.add_command(label=entry_label, command=lambda p=pid: self.ask_ai_selection(p))
+        ask_menu.add_separator()
+        ask_menu.add_command(label=t('askai.privacy_hint'), state='disabled')
+        self.ask_ai_button.configure(menu=ask_menu)
+        self.ask_ai_button.pack(side='left', padx=(6, 0))
         self.references_button = button(actions, t('btn.view_references'), self.show_references)
         self.memory_button = button(actions, t('btn.virtual_memory'), lambda: self.shell('SystemPropertiesPerformance.exe'))
         self.next_button = button(actions, t('btn.next_page'), lambda: self.change_page(1))
@@ -1038,6 +1075,7 @@ class App:
         self.chart_paths.clear()
         self.chart_tooltips.clear()
         self.download_cache = (None, [])
+        self.download_root_sources = []
         self.page_count = (None, None)
         self.viz_cache = None
         self.pending_viz_key = None
@@ -1150,6 +1188,7 @@ class App:
         self.baseline_info = self.plan_info = None
         self.growth_selected_path = None
         self.download_cache = (None, [])
+        self.download_root_sources = []
         self.page_count = (None, None)
         self.viz_cache = None
         self.pending_viz_key = None
@@ -1294,7 +1333,7 @@ class App:
 
     def install_update(self):
         state, scope = self.update_download, selfupdate.install_scope()
-        if not state or not state['file']:
+        if not state or not state['file'] or scope not in ('user', 'machine'):
             return
         if self.busy_anywhere():
             messagebox.showinfo(t('update.title'), t('update.busy'), parent=self.root)
@@ -1607,8 +1646,8 @@ class App:
                 self.status.set(t('status.unexpected_error', path=value))
                 continue
             if event == 'summary':
-                database, rows = value
-                if database == self.database:
+                database, token, rows = value
+                if database == self.database and token == getattr(self, 'summary_token', token):
                     self.summary_rows = rows
                 continue
             if event == 'count':
@@ -1786,6 +1825,7 @@ class App:
             if moved:
                 self.dupe_summary, self.dupe_issues = None, []
                 self.plan_info = self.baseline_info = None
+                self.refresh_summary()
             self.update_scope()
             headline = t('status.cleanup_done', moved=moved, errors=len(errors))
             self.status.set(headline + '\n' + cleanup.space_summary())
@@ -1883,6 +1923,8 @@ class App:
 
     def start_summary(self, database):
         """Have the chart totals of this scan ready: from its sidecar, or added up once in the background."""
+        self.summary_token += 1
+        token = self.summary_token
         self.summary_rows = scansummary.load(database)
         if self.summary_rows is not None:
             return
@@ -1893,9 +1935,26 @@ class App:
             except (OSError, sqlite3.Error):
                 return  # the charts keep adding up the database themselves
             if rows is not None:
-                self.events.put(('summary', (database, rows)))
+                self.events.put(('summary', (database, token, rows)))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def refresh_summary(self):
+        """Files were removed from the scan: drop the old chart totals and add them up again.
+
+        The sidecar must go too. Its stamp is the main database file, which in WAL mode may not change
+        until a checkpoint, so it would still look current.
+        """
+        self.summary_token += 1
+        self.summary_rows = None
+        self.viz_cache = None
+        if self.database is None:
+            return
+        try:
+            scansummary.summary_path(self.database).unlink(missing_ok=True)
+        except OSError:
+            pass
+        self.start_summary(self.database)
 
     def restore_scan(self):
         """Show the previous scan right away; a new scan only starts when the user asks."""
@@ -2048,6 +2107,7 @@ class App:
         self.root.attributes('-disabled', True)
 
     def destroy(self):
+        self.closing = True
         if self.db is not None:
             self.db.close()
         self._close_preview_db(remove_file=True)
@@ -2133,7 +2193,10 @@ class App:
             self.search.set(saved_search)
         else:
             self.page = 0
-            self.sort = ('rank', False) if mode == 'plan' else ('delta', True) if mode == 'growth' else ('size', True)
+            self.sort = (('rank', False) if mode == 'plan'
+                         else ('delta', True) if mode == 'growth'
+                         else ('reclaim', True) if mode == 'dupes'
+                         else ('size', True))
             self.search.set('')
             self.query_text = ''
         font = ui_font()
@@ -2367,7 +2430,7 @@ class App:
         columns = file_columns()
         base = 'SELECT f.* FROM files f'
         if mode == 'dupes':
-            base = 'SELECT f.*, d.digest, d.reclaim FROM files f JOIN duplicates d ON f.id=d.id'
+            base = 'SELECT f.*, d.digest, d.reclaim FROM duplicates d CROSS JOIN files f ON f.id=d.id'
             columns = [('digest', t('col.dupe_group'), 107), *columns, ('reclaim', t('col.group_reclaim'), 122)]
         elif mode == 'large':
             where.append('size >= ?')
@@ -2378,20 +2441,32 @@ class App:
         elif mode == 'downloads':
             # Range scans on the indexed path column; instr() over every row took seconds.
             roots = self.download_roots()
+            columns = [('dl_source', t('col.dl_source'), 115), *columns]
+            root_sources = sorted(getattr(self, 'download_root_sources', ()),
+                                  key=lambda pair: len(pair[0]), reverse=True)
+            source_values = []
+            if root_sources:
+                source_case = 'CASE ' + ' '.join('WHEN (f.path >= ? AND f.path < ?) THEN ?' for _ in root_sources) + " ELSE '' END"
+                for root, source in root_sources:
+                    prefix = root.rstrip(os.sep) + os.sep
+                    source_values.extend((prefix, prefix[:-1] + chr(ord(os.sep) + 1), source))
+            else:
+                source_case = "''"
             if norm:
                 dl_conds = ' OR '.join('(path = ? OR (path >= ? AND path < ?))' for _ in roots) or '0'
                 base = (f'WITH f AS MATERIALIZED (SELECT * FROM files WHERE id IN '
                         f'(SELECT id FROM files_raw WHERE folder_id IN (SELECT id FROM folders_raw WHERE {dl_conds}))) '
-                        f'SELECT f.* FROM f')
+                        f'SELECT f.*, {source_case} AS dl_source FROM f')
                 for root in roots:
                     prefix = root.rstrip(os.sep) + os.sep
                     values.extend((root, prefix, prefix[:-1] + chr(ord(os.sep) + 1)))
             else:
                 ranges = ' OR '.join('(path >= ? AND path < ?)' for _ in roots) or '0'
-                base = f'WITH f AS MATERIALIZED (SELECT * FROM files WHERE {ranges}) SELECT f.* FROM f'
+                base = f'WITH f AS MATERIALIZED (SELECT * FROM files WHERE {ranges}) SELECT f.*, {source_case} AS dl_source FROM f'
                 for root in roots:
                     prefix = root.rstrip(os.sep) + os.sep
                     values.extend((prefix, prefix[:-1] + chr(ord(os.sep) + 1)))
+            values.extend(source_values)
         elif mode == 'growth':
             base = 'SELECT f.*, g.previous, g.delta, g.change FROM files f JOIN growth g ON f.id=g.id'
             columns = [('change', t('col.change'), 95), ('delta', t('col.delta'), 110), ('previous', t('col.previous'), 100), *columns]
@@ -2417,30 +2492,53 @@ class App:
         if search:
             where.append('instr(lower(path), ?) > 0')
             values.append(search)
-        order = 'd.reclaim DESC, d.digest, ' if mode == 'dupes' and key != 'digest' else ''
-        return columns, self.sorted_query(base, where, key, descending, columns, 'f.id', order), values
+        tie = 'd.reclaim DESC, d.digest, f.id' if mode == 'dupes' else 'f.id'
+        return columns, self.sorted_query(base, where, key, descending, columns, tie), values
 
     def download_roots(self):
         connection = self.result_db
         if connection is None:
             return []
-        if self.job != 'scan' and self.download_cache[0] == self.scan_date:
+        if self.job != 'scan' and self.scan_date is not None and self.download_cache[0] == self.scan_date:
             return self.download_cache[1]
         roots = self.find_download_roots(connection)
-        if self.job != 'scan':
+        if self.job != 'scan' and self.scan_date is not None:
             self.download_cache = (self.scan_date, roots)
         return roots
 
     def find_download_roots(self, connection):
-        """Windows Downloads, browsers' own download folders, and Download folders at the top of each drive."""
-        roots, self.download_sources = [], []
+        """Windows Downloads, browsers' and messaging apps' download folders, and Download folders at drive roots."""
+        roots, self.download_sources, self.download_root_sources = [], [], []
+        norm = engine.is_normalized(connection)
+        tbl = 'folders_raw' if norm else 'folders'
+        scanned_roots = engine.scan_roots(connection)
+        missed = []
         for folder, source in windows.download_folders():
-            row = (connection.execute('SELECT path FROM folders WHERE path=?', (folder,)).fetchone()
-                   or connection.execute('SELECT path FROM folders WHERE path=? COLLATE NOCASE', (folder,)).fetchone())
-            if row and row[0] not in roots:
-                roots.append(row[0])
-                self.download_sources.append(f'{row[0]}（{source}）')
-        if engine.is_normalized(connection):
+            row = connection.execute(f'SELECT path FROM {tbl} WHERE path=?', (folder,)).fetchone()
+            if row:
+                if row[0] not in roots:
+                    roots.append(row[0])
+                    self.download_sources.append(t('subtitle.downloads_source_tag', path=row[0], source=source))
+                    self.download_root_sources.append((row[0], source))
+            else:
+                norm_folder = engine.normal(folder)
+                if any(engine.within(norm_folder, root) for root in scanned_roots):
+                    missed.append((folder, norm_folder, source))
+        if missed:
+            # Batch-resolve any case-mismatched folders in one pass instead of scanning per candidate.
+            placeholders = ','.join('?' * len(missed))
+            by_lower = {
+                engine.normal(r[0]): r[0]
+                for r in connection.execute(f'SELECT path FROM {tbl} WHERE lower(path) IN ({placeholders})',
+                                            [item[1] for item in missed])
+            }
+            for _, norm_folder, source in missed:
+                matched = by_lower.get(norm_folder)
+                if matched and matched not in roots:
+                    roots.append(matched)
+                    self.download_sources.append(t('subtitle.downloads_source_tag', path=matched, source=source))
+                    self.download_root_sources.append((matched, source))
+        if norm:
             dl_top_sql = '''SELECT path FROM folders_raw WHERE parent_id IS NULL OR parent_id IN
                             (SELECT id FROM folders_raw WHERE parent_id IS NULL)'''
         else:
@@ -2450,6 +2548,7 @@ class App:
             if Path(row[0]).name.lower() in ('download', 'downloads', '下載') and row[0] not in roots:
                 roots.append(row[0])
                 self.download_sources.append(t('subtitle.downloads_root_tag', path=row[0]))
+                self.download_root_sources.append((row[0], t('windows.downloads_root_label')))
         return roots
 
     @staticmethod
@@ -2458,7 +2557,9 @@ class App:
 
     def sorted_query(self, base, where, key, descending, columns, tie, prefix=''):
         key = key if any(key == column[0] for column in columns) else columns[0][0]
-        return base + self.where_sql(where) + f' ORDER BY {prefix}{key} {"DESC" if descending else "ASC"}, {tie}'
+        expr = ("CASE advice WHEN 'green' THEN 0 WHEN '可刪除' THEN 0 WHEN 'amber' THEN 1 WHEN '看情況' THEN 1 ELSE 2 END"
+                if key == 'advice' else key)
+        return base + self.where_sql(where) + f' ORDER BY {prefix}{expr} {"DESC" if descending else "ASC"}, {tie}'
 
     def sort_by(self, key):
         old_key, old_direction = self.sort
@@ -2692,7 +2793,8 @@ class App:
                 stage = 'count'
                 if cached is None and (rows or page):
                     total = (len(type_rows) if type_rows is not None
-                             else connection.execute(count_statement(statement), values).fetchone()[0])
+                             else connection.execute(count_statement(statement, normalized=engine.is_normalized(connection)),
+                                                     values).fetchone()[0])
                     self.events.put(('count', (token, count_key, total)))
             except sqlite3.Error:
                 # A newer click interrupts this query on purpose; anything else must not leave
@@ -2791,12 +2893,20 @@ class App:
             use_raw = norm and not search
             ftbl = 'files_raw' if use_raw else 'files'
             if mode == 'dupes':
-                prefix_sql = f'SELECT f.advice, coalesce(sum(f.size), 0) AS size, count(*) AS count FROM {ftbl} f JOIN duplicates d ON f.id=d.id'
+                prefix_sql = f'SELECT f.advice, coalesce(sum(f.size), 0) AS size, count(*) AS count FROM duplicates d CROSS JOIN {ftbl} f ON f.id=d.id'
             elif mode == 'downloads':
                 if use_raw:
                     dl_conds = ' OR '.join('(path = ? OR (path >= ? AND path < ?))' for _ in dl_roots) or '0'
-                    prefix_sql = f'SELECT f.advice, coalesce(sum(f.size), 0) AS size, count(*) AS count FROM files_raw f'
+                    prefix_sql = 'SELECT f.advice, coalesce(sum(f.size), 0) AS size, count(*) AS count FROM files_raw f'
                     where.append(f'f.folder_id IN (SELECT id FROM folders_raw WHERE {dl_conds})')
+                    for root in dl_roots:
+                        prefix = root.rstrip(os.sep) + os.sep
+                        values.extend((root, prefix, prefix[:-1] + chr(ord(os.sep) + 1)))
+                elif norm:
+                    dl_conds = ' OR '.join('(path = ? OR (path >= ? AND path < ?))' for _ in dl_roots) or '0'
+                    prefix_sql = (f'WITH f AS MATERIALIZED (SELECT * FROM files WHERE id IN '
+                                  f'(SELECT id FROM files_raw WHERE folder_id IN (SELECT id FROM folders_raw WHERE {dl_conds}))) '
+                                  'SELECT f.advice, coalesce(sum(f.size), 0) AS size, count(*) AS count FROM f')
                     for root in dl_roots:
                         prefix = root.rstrip(os.sep) + os.sep
                         values.extend((root, prefix, prefix[:-1] + chr(ord(os.sep) + 1)))
@@ -2986,14 +3096,19 @@ class App:
                     key = path.rstrip(os.sep) + os.sep if path else name
                     note = t('chart.growth_files', what=platform.strip(), count=entry['count'])
                 value_text = f'{"+" if delta >= 0 else "−"}{pretty(abs(delta))}'
+                tooltip = t('chart.growth_tip', name=name, delta=value_text,
+                            prev=pretty(entry['previous']), now=pretty(entry['size']), path=path)
+                extra = ' · '.join(part for part in (note, entry.get('reason', '')) if part)
+                if extra:
+                    head, sep, tail = tooltip.partition('\n')
+                    tooltip = f'{head}\n{extra}{sep}{tail}'
                 items.append({
                     'key': key,
                     'label': name,
                     'note': note,
                     'delta': delta,
                     'value_text': value_text,
-                    'tooltip': t('chart.growth_tip', name=name, delta=value_text,
-                                 prev=pretty(entry['previous']), now=pretty(entry['size']), path=path),
+                    'tooltip': tooltip,
                 })
             right_text = ''
             if self.baseline_info and self.job != 'scan':
@@ -3263,7 +3378,8 @@ class App:
             deadline = time.monotonic() + (0.05 if live else 1.5)
             connection.set_progress_handler(lambda: time.monotonic() >= deadline, 10000)
             try:
-                total = connection.execute(count_statement(statement), values).fetchone()[0]
+                total = connection.execute(count_statement(statement, normalized=engine.is_normalized(connection)),
+                                           values).fetchone()[0]
             except sqlite3.OperationalError:
                 total = None
             finally:
@@ -3642,6 +3758,8 @@ class App:
         self.reveal_button.state(['!disabled'] if reveal else ['disabled'])
         self.recycle_button.state(['!disabled'] if eligible and not self.job else ['disabled'])
         self.keep_button.state(['!disabled'] if len(rows) == 1 and 'keep' in rows[0].keys() and rows[0]['keep'] else ['disabled'])
+        can_ask = len(rows) == 1 and 'path' in rows[0].keys() and bool(rows[0]['path']) and self.mode != 'issues'
+        self.ask_ai_button.state(['!disabled'] if can_ask else ['disabled'])
         self.references_button.state(['!disabled'] if len(rows) == 1 and self.mode == 'models' else ['disabled'])
         if len(rows) == 1 and files:
             row = rows[0]
@@ -3845,6 +3963,37 @@ class App:
             except OSError as error:
                 messagebox.showerror(t('dialog.cannot_open_path'), str(error), parent=self.root)
 
+    def ask_ai_item(self, name, path, size_text='—', what='', advice='', reason='', provider=None):
+        """Copy a username-redacted question about any item and open a free web AI."""
+        provider = askai.default_provider() if provider is None else askai.set_default_provider(provider)
+        label, prefilled = askai.provider_info(provider)
+        prompt = askai.build_prompt(name, path, size_text, what=what, advice=advice, reason=reason)
+        try:
+            self.root.clipboard_clear()
+            self.root.clipboard_append(prompt)
+            self.root.update_idletasks()
+        except tk.TclError:
+            pass
+        self.open_url(askai.provider_url(provider, prompt))
+        notice = t('askai.status_opened' if prefilled else 'askai.status_copied_paste', provider=label)
+        self.status.set(notice)
+        return notice
+
+    def ask_ai_selection(self, provider=None):
+        """Copy a username-redacted question about the selected item and open a free web AI."""
+        rows = self.selection()
+        if not rows or 'path' not in rows[0].keys() or not rows[0]['path']:
+            return ''
+        row = rows[0]
+        keys = set(row.keys())
+        path = row['path']
+        name = row['name'] if 'name' in keys and row['name'] else (Path(path).name or path)
+        size_text = pretty(row['size']) if 'size' in keys and row['size'] is not None else '—'
+        what = row['what'] if 'what' in keys and row['what'] else ''
+        advice = verdict.label(row['advice']) if 'advice' in keys and row['advice'] else ''
+        reason = row['reason'] if 'reason' in keys and row['reason'] else ''
+        return self.ask_ai_item(name, path, size_text, what=what, advice=advice, reason=reason, provider=provider)
+
     def is_game_library(self, path):
         page = self.pages.get('games')
         if page is not None and page.loaded:
@@ -3920,7 +4069,7 @@ class App:
                         if self.cancel.is_set():
                             raise engine.Cancelled
                         fields = keys + extras
-                        writer.writerow([self.formatted(key, row[key], True) for key in fields])
+                        writer.writerow([csv_cell(self.formatted(key, row[key], True)) for key in fields])
                         count += 1
                 if self.cancel.is_set():
                     raise engine.Cancelled
@@ -4547,6 +4696,9 @@ def main():
     if sys.argv[1:] == ['--smoke-test']:
         assert engine.fingerprint_algorithm() == 'blake3'
         exe = native_scanner.find_binary()
+        if getattr(sys, 'frozen', False):
+            assert exe is not None, 'tarodisk-scanner.exe is missing from packaged build'
+            assert i18n.resource_path('frontend', 'dist', 'index.html').is_file(), 'frontend/dist/index.html missing'
         if exe is not None:
             assert subprocess.run([str(exe), '--version'], capture_output=True, check=True,
                                   creationflags=cleaners.NO_WINDOW).returncode == 0

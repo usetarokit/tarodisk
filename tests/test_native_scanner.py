@@ -69,6 +69,7 @@ class NativeScannerTests(unittest.TestCase):
                 (root / 'ComfyUI' / 'temp' / 'preview.png', b'png', fresh_mtime),
                 (root / 'ComfyUI' / 'output' / 'render.png', b'png2', fresh_mtime),
                 (root / 'ComfyUI' / 'models' / 'loras' / 'style.safetensors', b'lora', fresh_mtime),
+                (root / 'ComfyUI' / 'models' / 'audio_encoders' / 'whisper.pt2', b'pt2', fresh_mtime),
                 (root / '.lmstudio' / 'models' / 'q.gguf', b'llm', fresh_mtime),
                 (root / 'SteamLibrary' / 'steamapps' / 'common' / 'EldenRing' / 'game.pak', b'pak', fresh_mtime),
                 (root / 'Genshin Impact' / 'GenshinImpact_Data' / 'data.bin', b'gen', fresh_mtime),
@@ -350,6 +351,44 @@ class NativeScannerTests(unittest.TestCase):
             (php_proj / 'composer.json').write_text('{}', encoding='utf-8')
             (php_proj / 'vendor' / 'lib' / 'a.php').write_bytes(b'h' * 120)
 
+            astro_proj = root / 'astro-site'
+            (astro_proj / '.astro').mkdir(parents=True)
+            (astro_proj / '.nx').mkdir(parents=True)
+            (astro_proj / '.react-router').mkdir(parents=True)
+            (astro_proj / 'package.json').write_text('{}', encoding='utf-8')
+            (astro_proj / '.astro' / 'types.d.ts').write_bytes(b'a' * 60)
+            (astro_proj / '.nx' / 'cache.bin').write_bytes(b'b' * 70)
+            (astro_proj / '.react-router' / 'types.ts').write_bytes(b'c' * 80)
+
+            zig_proj = root / 'zig-app'
+            (zig_proj / '.zig-cache').mkdir(parents=True)
+            (zig_proj / 'zig-out').mkdir(parents=True)
+            (zig_proj / 'build.zig').write_text('', encoding='utf-8')
+            (zig_proj / '.zig-cache' / 'o.bin').write_bytes(b'z' * 90)
+            (zig_proj / 'zig-out' / 'app.exe').write_bytes(b'z' * 110)
+
+            pixi_proj = root / 'pixi-env'
+            (pixi_proj / '.pixi').mkdir(parents=True)
+            (pixi_proj / 'pixi.toml').write_text('', encoding='utf-8')
+            (pixi_proj / '.pixi' / 'env.bin').write_bytes(b'p' * 130)
+
+            godot_proj = root / 'godot-game'
+            (godot_proj / '.godot').mkdir(parents=True)
+            (godot_proj / 'project.godot').write_text('', encoding='utf-8')
+            (godot_proj / '.godot' / 'imported.bin').write_bytes(b'g' * 140)
+
+            elixir_proj = root / 'elixir-app'
+            (elixir_proj / '_build').mkdir(parents=True)
+            (elixir_proj / 'deps').mkdir(parents=True)
+            (elixir_proj / 'mix.exs').write_text('', encoding='utf-8')
+            (elixir_proj / '_build' / 'app.beam').write_bytes(b'e' * 150)
+            (elixir_proj / 'deps' / 'plug.ex').write_bytes(b'e' * 160)
+
+            swift_proj = root / 'swift-pkg'
+            (swift_proj / '.build').mkdir(parents=True)
+            (swift_proj / 'Package.swift').write_text('', encoding='utf-8')
+            (swift_proj / '.build' / 'pkg.o').write_bytes(b's' * 170)
+
             # Package manager store under .npm must be skipped entirely
             ignored = root / '.npm' / 'cache-pkg'
             (ignored / 'node_modules').mkdir(parents=True)
@@ -368,5 +407,5 @@ class NativeScannerTests(unittest.TestCase):
                 (a.path, a.project, a.stack, a.label, a.size, a.files, a.idle_days, a.rebuild, a.heavy)
                 for a in items
             )
-            self.assertEqual(len(py_items), 7)
+            self.assertEqual(len(py_items), 17)
             self.assertEqual(norm(rs_items), norm(py_items))

@@ -7,6 +7,7 @@ because their blobs are shared between tags; everything else goes to the Recycle
 
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -17,12 +18,12 @@ from pathlib import Path
 
 import comfy
 import engine
-from cleaners import NO_WINDOW, cleanup_identity, locked_path, unsafe
+from cleaners import NO_WINDOW, cleanup_identity, locked_path, unsafe, within
 from i18n import t
 from projects import folder_size
 from verdict import comfy_category_label
 
-MODEL_EXT = {'.safetensors', '.sft', '.ckpt', '.pt', '.pth', '.gguf', '.onnx', '.bin', '.ggml'}
+MODEL_EXT = {'.safetensors', '.sft', '.ckpt', '.pt', '.pt2', '.pth', '.gguf', '.onnx', '.bin', '.ggml'}
 MIN_FILE = 10 * 1024 ** 2
 
 
@@ -329,6 +330,51 @@ def load_inventory(data):
     return models
 
 
+FOLDER_SOURCES = ('Hugging Face', 'LM Studio')  # these rows are whole folders; the rest are single files
+PERSONAL = ('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos', 'OneDrive')
+
+
+def protected_roots():
+    """Folders a model row must never be, or contain: the user's own folders, system roots and the model stores."""
+    home = Path.home()
+    roots = [str(home), *(str(home / name) for name in PERSONAL)]
+    roots += [os.environ[key] for key in ('WINDIR', 'LOCALAPPDATA', 'APPDATA', 'ProgramFiles', 'ProgramFiles(x86)',
+                                          'ProgramData', 'OneDrive', 'OneDriveConsumer', 'OneDriveCommercial')
+              if os.environ.get(key)]
+    try:
+        import windows
+        roots += [windows.downloads_folder(), windows.documents_folder()]
+    except (ImportError, AttributeError, OSError):
+        pass
+    roots += huggingface_roots() + lmstudio_roots()
+    return [root for root in roots if root]
+
+
+def check_recyclable(model, protected=None):
+    """Recheck a model right before it goes to the Recycle Bin; raise OSError if it is no longer the same thing.
+
+    The row may come from a saved search, so the path is checked again: no link, junction or online-only
+    placeholder on it or above it, not a drive root or a folder that holds the user's own files, the same
+    kind of item as found, the same size for a single file and no other hard link sharing its contents.
+    """
+    path = os.path.abspath(model.path)
+    if not os.path.isabs(model.path) or len(path) <= 3:
+        raise OSError(t('dialog.err_not_recyclable'))
+    for root in protected_roots() if protected is None else protected:
+        if within(root, path):
+            raise OSError(t('dialog.err_not_recyclable'))
+    meta = engine.checked_stat(path, parents=True)
+    if model.source in FOLDER_SOURCES:
+        if not stat.S_ISDIR(meta.st_mode):
+            raise OSError(t('engine.err.changed_since_scan'))
+        return meta
+    if not stat.S_ISREG(meta.st_mode) or meta.st_size != model.size:
+        raise OSError(t('engine.err.changed_since_scan'))
+    if meta.st_nlink != 1:
+        raise OSError(t('dialog.err_not_recyclable'))
+    return meta
+
+
 @contextmanager
 def verified_removal(model, copies, selected, cancel):
     """Keep a separate, verified copy open while the selected model is recycled."""
@@ -358,11 +404,33 @@ def verified_removal(model, copies, selected, cancel):
     raise OSError(t('dialog.err_keep_one_copy'))
 
 
+_OLLAMA_TAG_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}')
+
+
+def _find_ollama():
+    """Locate ollama.exe on PATH without consulting the current working directory."""
+    entries = [entry for entry in os.environ.get('PATH', '').split(os.pathsep)
+               if entry and entry.strip() not in ('.', '.\\', './')]
+    for entry in entries:
+        candidate = os.path.join(entry, 'ollama.exe')
+        if os.path.isfile(candidate):
+            return candidate
+    local = os.environ.get('LOCALAPPDATA')
+    if local:
+        candidate = os.path.join(local, 'Programs', 'Ollama', 'ollama.exe')
+        if os.path.isfile(candidate):
+            return candidate
+    return None
+
+
 def remove_ollama(model):
-    tool = shutil.which('ollama')
+    tag = model.extra.get('tag') if isinstance(model.extra, dict) else None
+    if not isinstance(tag, str) or not _OLLAMA_TAG_RE.fullmatch(tag):
+        raise OSError(t('ai.err_ollama_code', code='invalid-tag'))
+    tool = _find_ollama()
     if not tool:
         raise OSError(t('ai.err_no_ollama'))
-    done = subprocess.run([tool, 'rm', model.extra['tag']], capture_output=True, text=True, timeout=300,
+    done = subprocess.run([tool, 'rm', tag], capture_output=True, text=True, timeout=300,
                           creationflags=NO_WINDOW, errors='replace')
     if done.returncode:
         raise OSError((done.stderr or done.stdout).strip() or t('ai.err_ollama_code', code=done.returncode))

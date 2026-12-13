@@ -143,8 +143,8 @@ main {min-width:0;min-height:0;display:flex;flex-direction:column}
 .growth b {color:var(--warm);font-weight:550}
 .ocean {--tone:var(--accent)}.teal {--tone:var(--teal)}.orange {--tone:var(--warm)}.blue {--tone:#45839a}
 .trend {display:flex;flex-direction:column}
-.trend strong {font-size:26px;letter-spacing:-1px;margin-top:13px}
-.graph {height:118px;width:100%;margin-top:auto}
+.trend strong {font-size:26px;letter-spacing:-1px;margin-top:8px}
+.graph {height:118px;width:100%;margin-top:12px}
 .empty {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted);padding:15px;text-align:center;font-size:13px}
 .empty>svg.lucide {height:34px;width:34px;color:var(--teal)}
 .tips button {justify-content:space-between;padding:10px 6px}
