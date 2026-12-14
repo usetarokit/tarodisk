@@ -293,6 +293,7 @@
   "chart.title": "資料夾空間佔比 · 點選進入、右鍵選單",
   "empty.no_scan": "開始掃描後，結果會顯示在這裡。",
   "empty.no_match": "目前沒有符合條件的項目。",
+  "empty.no_subfolders": "這個資料夾沒有子資料夾。點上方圖表的「本層檔案」可列出其中的檔案。",
   "empty.scanning": "掃描中，目前還沒有符合這個檢視的項目。",
   "empty.dupes": "設定最小 GB，再按「比對內容」。",
   "empty.models": "正在自動偵測 ComfyUI；沒找到時請按「範圍與比對」選擇模型和工作流程資料夾。",

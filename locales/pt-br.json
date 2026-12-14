@@ -293,6 +293,7 @@
   "chart.title": "Uso por pasta · Clique para abrir, botão direito para menu",
   "empty.no_scan": "Os resultados aparecerão aqui após iniciar uma verificação.",
   "empty.no_match": "Nenhum item corresponde ao filtro atual.",
+  "empty.no_subfolders": "Esta pasta não tem subpastas. Clique em \"Arquivos diretos\" no mapa acima para ver os arquivos.",
   "empty.scanning": "Verificando… ainda não há itens correspondentes para esta visualização.",
   "empty.dupes": "Defina o Mín. GB e clique em Comparar.",
   "empty.models": "Detectando ComfyUI automaticamente… ou clique em Pastas e Auditoria para escolher pastas de modelos e workflows.",

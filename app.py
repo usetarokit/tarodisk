@@ -3428,7 +3428,8 @@ class App:
             if sort_key in ('disk_total', 'disk_used', 'disk_free', 'disk_pct'):
                 enriched.sort(key=lambda r: (r[sort_key] is None, r[sort_key] or 0), reverse=sort_desc)
             display_rows = enriched
-        elif self.mode == 'overview' and display_rows:
+        elif self.mode == 'overview':
+            # Also for a folder without subfolders, so its own files still show on the map.
             if self.folder is not None and self.result_db is not None:
                 try:
                     tbl = 'folders_raw' if engine.is_normalized(self.result_db) else 'folders'
@@ -3484,6 +3485,9 @@ class App:
             empty = t('empty.no_scan') if self.db is None else t('empty.no_match')
             if self.job == 'scan' and self.mode != 'models':
                 empty = t('empty.scanning')
+            elif (self.mode == 'overview' and self.folder is not None and self.db is not None
+                  and not self.query_text and self.chart_parent_total > 1):
+                empty = t('empty.no_subfolders')
             elif self.mode == 'dupes' and self.db is not None and self.dupe_summary is None:
                 empty = t('empty.dupes')
             elif self.mode == 'models' and self.model_summary is None:
@@ -3554,14 +3558,15 @@ class App:
                                                fill=PALE, outline=PALE, tags=('chart_toggle', 'chart_toggle_box'))
             self.chart.tag_lower(pill, toggle)
             self.chart_paths['chart_toggle'] = None
-        if not self.chart_data:
+        # A folder with no subfolders still has a map: its own files fill it.
+        if not self.chart_data and (self.folder is None or self.chart_parent_total <= 1):
             return
         width = canvas_w - unit(12)
         height = target_h - unit(36)
         if width < unit(60) or height < unit(18):
             return
         rows = sorted((row for row in self.chart_data if row['size'] > 0), key=lambda row: row['size'], reverse=True)
-        if not rows:
+        if not rows and self.folder is None:
             return
         shown_sum = sum(row['size'] for row in rows)
         # Same denominator as the table's share column, so tile and row percentages agree.

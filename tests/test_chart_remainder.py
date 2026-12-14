@@ -23,6 +23,15 @@ class RemainderTilesTest(unittest.TestCase):
     def test_nothing_left_out(self):
         self.assertEqual(app.remainder_tiles(0, 0, 100), [])
 
+    def test_folder_without_subfolders_maps_its_own_files(self):
+        # C:\Users\me\.cache\whisper holds only two model files and no folders.
+        import types
+        import web_explorer
+        folder = 'C:\\Users\\me\\.cache\\whisper'
+        stub = types.SimpleNamespace(folder=folder, direct_sizes={folder: 4500},
+                                     show=lambda *a, **k: None, open_folder=lambda *a: None)
+        items = web_explorer.folder_items(stub, web_explorer.View(), [], 4500, folder)
+        self.assertEqual([(item['value'], 'id' in item) for item in items], [(4500, True)])
 
 
 class DirectFilesSizeTest(unittest.TestCase):
