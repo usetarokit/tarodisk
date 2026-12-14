@@ -25,6 +25,15 @@ class DefaultTickTests(unittest.TestCase):
         self.assertFalse(any(path.lower().endswith(r'\deno') for path in deno))
         self.assertNotIn('location_data', ' '.join(deno).lower())
 
+    def test_app_targets_list_only_cache_folders(self):
+        caches = {'cache', 'code cache', 'gpucache', 'shadercache', 'grshadercache', 'graphitedawncache',
+                  'dawngraphitecache', 'dawnwebgpucache'}
+        for key in ('discord', 'slack', 'other_browsers', 'chrome', 'edge', 'brave'):
+            target = cleaners.BY_KEY[key]
+            self.assertTrue(target.processes, key)  # never ticked while the app runs
+            for path in target.paths:
+                self.assertIn(path.rsplit('\\', 1)[-1].lower(), caches, path)
+
     def test_temp_waits_a_week(self):
         self.assertGreaterEqual(cleaners.BY_KEY['user_temp'].min_age_days, 7)
 

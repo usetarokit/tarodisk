@@ -90,8 +90,18 @@ JETBRAINS = ('idea64.exe', 'pycharm64.exe', 'webstorm64.exe', 'rider64.exe', 'cl
              'goland64.exe', 'phpstorm64.exe', 'rustrover64.exe', 'datagrip64.exe', 'studio64.exe')
 
 
+# Shader caches Chromium keeps once for all profiles, directly in User Data.
+CHROMIUM_SHARED = ('ShaderCache', 'GrShaderCache', 'GraphiteDawnCache')
+
+
 def chromium(base):
-    return tuple(rf'{L}\{base}\User Data\*\{name}' for name in CHROMIUM)
+    return (tuple(rf'{L}\{base}\User Data\*\{name}' for name in CHROMIUM)
+            + tuple(rf'{L}\{base}\User Data\{name}' for name in CHROMIUM_SHARED))
+
+
+def opera(base):
+    # Opera keeps its single profile in the folder itself, its cache under Local and the rest under Roaming.
+    return tuple(rf'{root}\Opera Software\{base}\{name}' for root in (L, R) for name in CHROMIUM + CHROMIUM_SHARED)
 
 
 def electron_app(base):
@@ -100,7 +110,7 @@ def electron_app(base):
                   'DawnGraphiteCache', 'DawnWebGPUCache'))
 
 
-GROUPS = ('windows', 'browsers', 'office', 'pkg', 'ide', 'ai', 'media', 'containers')
+GROUPS = ('windows', 'browsers', 'office', 'apps', 'pkg', 'ide', 'ai', 'media', 'containers')
 
 CATALOG = (
     # Windows
@@ -125,11 +135,11 @@ CATALOG = (
                                      rf'{L}\Microsoft\Windows\Explorer\iconcache_*.db'), SAFE),
     Target('shader_cache', 'windows',
            (rf'{L}\D3DSCache', rf'{L}\NVIDIA\DXCache', rf'{L}\NVIDIA\GLCache', rf'{L}\AMD\DxCache',
-            rf'{L}\AMD\DxcCache', rf'{L}\AMD\GLCache', rf'{L}\Intel\ShaderCache', rf'{L}Low\NVIDIA\PerDriverVersion\DXCache'), COST),
+            rf'{L}\AMD\DxcCache', rf'{L}\AMD\GLCache', rf'{L}\Intel\ShaderCache', rf'{L}\NVIDIA\DXC', rf'{L}Low\NVIDIA\PerDriverVersion\DXCache'), COST),
     # Graphics driver installers NVIDIA App or GeForce Experience downloaded and unpacked, one set per
     # driver version. The installed driver does not use them; they allow reinstalling it offline.
     Target('nvidia_installers', 'windows',
-           (rf'{P}\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts', rf'{P}\NVIDIA Corporation\Downloader',
+           (rf'{P}\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts', rf'{P}\NVIDIA Corporation\Downloader', rf'{P}\NVIDIA\Downloader',
             r'%SystemDrive%\NVIDIA\DisplayDriver'), COST, min_age_days=7, admin=True),
     Target('recyclebin', 'windows', (), COST),
     Target('windows_old', 'windows', (r'%SystemDrive%\Windows.old',), INFO),
@@ -144,6 +154,10 @@ CATALOG = (
     Target('edge', 'browsers', chromium(r'Microsoft\Edge'), SAFE, processes=('msedge.exe',)),
     Target('brave', 'browsers', chromium(r'BraveSoftware\Brave-Browser'), SAFE, processes=('brave.exe',)),
     Target('firefox', 'browsers', (rf'{L}\Mozilla\Firefox\Profiles\*\cache2',), SAFE, processes=('firefox.exe',)),
+    Target('other_browsers', 'browsers',
+           opera('Opera Stable') + opera('Opera GX Stable') + chromium('Vivaldi') + chromium(r'Yandex\YandexBrowser')
+           + chromium(r'360Chrome\Chrome') + chromium(r'Tencent\QQBrowser'), SAFE,
+           processes=('opera.exe', 'vivaldi.exe', 'browser.exe', '360chrome.exe', 'QQBrowser.exe')),
 
     # Office and Teams
     Target('office_updates', 'office',
@@ -160,6 +174,14 @@ CATALOG = (
             rf'{R}\Microsoft\Teams\Code Cache', rf'{R}\Microsoft\Teams\GPUCache', rf'{R}\Microsoft\Teams\Service Worker\CacheStorage'),
            COST, processes=('ms-teams.exe', 'Teams.exe')),
     Target('outlook_ost', 'office', (rf'{L}\Microsoft\Outlook\*.ost',), INFO),
+
+    # Chat and launcher apps built on Electron or CEF: their web caches only, never messages or logins.
+    Target('discord', 'apps', tuple(rf'{R}\discord\{name}' for name in ('Cache', 'Code Cache', 'GPUCache')), SAFE,
+           processes=('Discord.exe',)),
+    Target('slack', 'apps', tuple(rf'{R}\Slack\{name}' for name in ('Cache', 'Code Cache', 'GPUCache')), SAFE,
+           processes=('slack.exe',)),
+    Target('epic_web', 'apps', (rf'{L}\EpicGamesLauncher\Saved\webcache*',), SAFE,
+           processes=('EpicGamesLauncher.exe',)),
 
     # Package managers
     Target('npm', 'pkg', (rf'{L}\npm-cache\_cacache', rf'{L}\npm-cache\_npx', rf'{L}\npm-cache\_logs'), SAFE,
@@ -212,7 +234,7 @@ CATALOG = (
     Target('hf_hub', 'ai', (rf'{U}\.cache\huggingface\hub', r'%HF_HOME%\hub'), COST),
     Target('hf_xet', 'ai', (rf'{U}\.cache\huggingface\xet', r'%HF_HOME%\xet'), SAFE),
     Target('torch', 'ai', (rf'{U}\.cache\torch', r'%TORCH_HOME%'), COST),
-    Target('ml_compile', 'ai', (rf'{U}\.triton\cache', rf'{R}\NVIDIA\ComputeCache',
+    Target('ml_compile', 'ai', (rf'{U}\.triton\cache', rf'{R}\NVIDIA\ComputeCache', rf'{L}\NVIDIA\ComputeCache',
                                 rf'{L}\torch_extensions', r'%TEMP%\torchinductor_*'), SAFE),
     Target('ollama', 'ai', (rf'{U}\.ollama\models', r'%OLLAMA_MODELS%'), INFO),
     Target('lmstudio', 'ai', (rf'{U}\.lmstudio\models', rf'{U}\.cache\lm-studio\models'), INFO),
