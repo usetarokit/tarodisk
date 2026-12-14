@@ -1154,6 +1154,8 @@
   "dash.trend_title": "空間趨勢",
   "dash.trend_need": "同一掃描範圍完成兩次以上的掃描後，這裡會顯示變化。",
   "dash.trend_growth": "自 {when} 以來增加最多的資料夾",
+  "dash.trend_since": "自 {when} 起 {change}",
+  "dash.trend_vs_previous": "比前一次 {change}",
   "dash.trend_no_growth": "沒有資料夾變大。",
   "dash.last_cleanup": "上次清理：{when}，處理 {size}（完成 {done}／{total} 項）",
   "dash.no_cleanup": "尚無清理紀錄",

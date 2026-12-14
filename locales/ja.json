@@ -1154,6 +1154,8 @@
   "dash.trend_title": "容量の推移",
   "dash.trend_need": "同じ範囲の完全スキャンを 2 回以上行うと、ここに変化が表示されます。",
   "dash.trend_growth": "{when} 以降に最も増えたフォルダー",
+  "dash.trend_since": "{when} から {change}",
+  "dash.trend_vs_previous": "前回比 {change}",
   "dash.trend_no_growth": "増えたフォルダーはありません。",
   "dash.last_cleanup": "前回のクリーンアップ：{when}、処理量 {size}（{total} 件中 {done} 件完了）",
   "dash.no_cleanup": "クリーンアップ履歴はありません",

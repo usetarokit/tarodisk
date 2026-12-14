@@ -145,6 +145,14 @@ main {min-width:0;min-height:0;display:flex;flex-direction:column}
 .trend {display:flex;flex-direction:column}
 .trend strong {font-size:26px;letter-spacing:-1px;margin-top:8px}
 .graph {height:118px;width:100%;margin-top:12px}
+.trendHead {display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.trendChange {font-size:13px;font-weight:600;color:var(--muted);font-variant-numeric:tabular-nums}
+.trendChange.up {color:var(--warm)}.trendChange.down {color:var(--teal)}
+.plot {display:grid;grid-template-columns:auto 1fr;gap:8px;margin-top:12px}
+.plot .graph {margin-top:0}
+.axis {position:relative;min-width:64px;height:118px;font-size:11px;color:var(--muted);font-variant-numeric:tabular-nums}
+.axis span {position:absolute;right:0;transform:translateY(-50%);white-space:nowrap}
+.trendFoot {padding-left:72px}
 .empty {flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted);padding:15px;text-align:center;font-size:13px}
 .empty>svg.lucide {height:34px;width:34px;color:var(--teal)}
 .tips button {justify-content:space-between;padding:10px 6px}

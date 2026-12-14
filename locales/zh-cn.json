@@ -1154,6 +1154,8 @@
   "dash.trend_title": "空间趋势",
   "dash.trend_need": "同一扫描范围完成两次以上扫描后，这里会显示变化。",
   "dash.trend_growth": "自 {when} 以来增长最多的文件夹",
+  "dash.trend_since": "自 {when} 起 {change}",
+  "dash.trend_vs_previous": "比上一次 {change}",
   "dash.trend_no_growth": "没有文件夹变大。",
   "dash.last_cleanup": "上次清理：{when}，处理 {size}（完成 {done}／{total} 项）",
   "dash.no_cleanup": "暂无清理记录",

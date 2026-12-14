@@ -17,17 +17,29 @@ const metrics = computed(() => [
   ...(props.data.summary.quick ? [{id:'quick',icon:Sparkles,color:'orange',key:'dash.metric_cost',value:props.data.summary.quick.cost}] : []),
   ...(props.data.summary.projects ? [{id:'projects',icon:FolderCode,color:'blue',key:'dash.metric_stale',value:props.data.summary.projects.stale}] : [])
 ])
+// Signed size, e.g. "+40 GB" or "−12.5 GB": how much a scan grew or shrank.
+const signed = (bytes:number) => bytes ? (bytes > 0 ? '+' : '−') + pretty(Math.abs(bytes)) : '0'
 const trend = computed(() => {
   const points = props.data.trend as number[][]
   const values = points.map(p=>p[1])
   const min = Math.min(...values)
-  const range = Math.max(...values)-min
+  const max = Math.max(...values)
+  const range = max-min
+  const first = values[0] ?? 0
+  // The line fills the height between the largest (y 14) and smallest (y 94) scan.
+  const y = (size:number) => range ? 94-(size-min)/range*80 : 54
   const coords = points.map(([date,size],i)=>({
-    x: 4+392*i/Math.max(1,points.length-1), y:range ? 94-(size-min)/range*80 : 54,
-    label:new Date(date).toLocaleDateString(), size
+    x: 4+392*i/Math.max(1,points.length-1), y:y(size),
+    label:new Date(date).toLocaleDateString(),
+    time:new Date(date).toLocaleString(undefined,{dateStyle:'short',timeStyle:'short'}),
+    size, delta: i ? size-values[i-1] : 0
   }))
-  return {points:coords, line:coords.map(p=>p.x+','+p.y).join(' ')}
+  // Axis labels say how far each gridline is from the first scan, so the swing has a size.
+  const ticks = range ? [max, (max+min)/2, min].map(v=>({y:y(v), text:signed(v-first)})) : [{y:54, text:signed(0)}]
+  const change = values.length ? values[values.length-1]-first : 0
+  return {points:coords, line:coords.map(p=>p.x+','+p.y).join(' '), ticks, change}
 })
+const pointTip = (p:any, i:number) => i ? pretty(p.size)+' · '+t('dash.trend_vs_previous',{change:signed(p.delta)}) : pretty(p.size)
 </script>
 <template>
   <div class="home">
@@ -78,15 +90,19 @@ const trend = computed(() => {
       <section class="panel trend">
         <div class="row"><h2>{{t('dash.trend_title')}}</h2><div class="spacer"/><button class="link" @click="emit('navigate','growth')">{{t('dash.btn_growth')}}<ChevronRight/></button></div>
         <template v-if="trend.points.length>1">
-          <strong>{{pretty(trend.points[trend.points.length-1].size)}}</strong>
-          <svg viewBox="0 0 400 112" preserveAspectRatio="none" class="graph" role="img" :aria-label="t('dash.trend_title')">
-            <defs><linearGradient id="area" x1="0" x2="0" y1="0" y2="1"><stop stop-color="var(--accent)" stop-opacity=".24"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
-            <path d="M4 14H396 M4 54H396 M4 94H396" stroke="var(--line)" stroke-dasharray="4 5"/>
-            <polygon :points="'4,110 '+trend.line+' 396,110'" fill="url(#area)"/>
-            <polyline :points="trend.line" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
-            <circle v-for="p in trend.points" :key="p.x" :cx="p.x" :cy="p.y" r="3.3" fill="var(--panel)" stroke="var(--accent)" stroke-width="2" :data-tip="pretty(p.size)" :data-heading="p.label"/>
-          </svg>
-          <div class="row foot"><span>{{trend.points[0].label}}</span><span>{{trend.points[trend.points.length-1].label}}</span></div>
+          <div class="trendHead"><strong>{{pretty(trend.points[trend.points.length-1].size)}}</strong>
+            <span class="trendChange" :class="{up:trend.change>0,down:trend.change<0}">{{t('dash.trend_since',{change:signed(trend.change),when:trend.points[0].label})}}</span></div>
+          <div class="plot">
+            <div class="axis" aria-hidden="true"><span v-for="tick in trend.ticks" :key="tick.y" :style="{top:tick.y/112*100+'%'}">{{tick.text}}</span></div>
+            <svg viewBox="0 0 400 112" preserveAspectRatio="none" class="graph" role="img" :aria-label="t('dash.trend_title')">
+              <defs><linearGradient id="area" x1="0" x2="0" y1="0" y2="1"><stop stop-color="var(--accent)" stop-opacity=".24"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/></linearGradient></defs>
+              <path :d="trend.ticks.map(tick=>'M4 '+tick.y+'H396').join(' ')" stroke="var(--line)" stroke-dasharray="4 5" vector-effect="non-scaling-stroke"/>
+              <polygon :points="'4,110 '+trend.line+' 396,110'" fill="url(#area)"/>
+              <polyline :points="trend.line" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>
+              <circle v-for="(p,i) in trend.points" :key="p.x" :cx="p.x" :cy="p.y" r="3.3" fill="var(--panel)" stroke="var(--accent)" stroke-width="2" :data-tip="pointTip(p,i)" :data-heading="p.time"/>
+            </svg>
+          </div>
+          <div class="row foot trendFoot"><span>{{trend.points[0].label}}</span><span>{{trend.points[trend.points.length-1].label}}</span></div>
           <div v-if="data.growth?.length" class="growth">
             <p class="muted">{{t('dash.trend_growth',{when:trend.points[trend.points.length-2].label})}}</p>
             <div v-for="[path,delta] in data.growth" :key="path" class="row">

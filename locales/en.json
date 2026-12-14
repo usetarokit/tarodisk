@@ -1154,6 +1154,8 @@
   "dash.trend_title": "Space trend",
   "dash.trend_need": "Changes appear here after two or more complete scans of the same scope.",
   "dash.trend_growth": "Folders that grew the most since {when}",
+  "dash.trend_since": "{change} since {when}",
+  "dash.trend_vs_previous": "{change} vs previous scan",
   "dash.trend_no_growth": "No folder grew.",
   "dash.last_cleanup": "Last cleanup: {when}, {size} processed ({done}/{total} items completed)",
   "dash.no_cleanup": "No cleanup yet",

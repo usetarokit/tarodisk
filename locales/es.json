@@ -1154,6 +1154,8 @@
   "dash.trend_title": "Evolución del espacio",
   "dash.trend_need": "Los cambios aparecerán tras dos o más análisis completos del mismo ámbito.",
   "dash.trend_growth": "Carpetas que más crecieron desde {when}",
+  "dash.trend_since": "{change} desde el {when}",
+  "dash.trend_vs_previous": "{change} frente al escaneo anterior",
   "dash.trend_no_growth": "Ninguna carpeta creció.",
   "dash.last_cleanup": "Última limpieza: {when}, {size} procesados ({done}/{total} elementos completados)",
   "dash.no_cleanup": "Aún no hay limpiezas",

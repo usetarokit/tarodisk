@@ -42,9 +42,19 @@ const maximized = ref(false)
 const scroller = ref<HTMLElement>()
 const resizeEdges = ['top', 'bottom', 'left', 'right', 'top-left', 'top-right', 'bottom-left', 'bottom-right'] as const
 const interactiveSelector = 'button, input, select, textarea, a, [role="button"]'
+// The first press starts a native window move, which takes the mouse until it is released, so the
+// page never receives a dblclick. A second press soon after, close by, is the double-click instead.
+let lastPress = { time: 0, x: 0, y: 0 }
 function startDrag(event: MouseEvent) {
   if (event.button !== 0) return
   if (event.target instanceof Element && event.target.closest(interactiveSelector)) return
+  const now = performance.now()
+  const double = now - lastPress.time < 500 && Math.abs(event.screenX - lastPress.x) < 6 && Math.abs(event.screenY - lastPress.y) < 6
+  lastPress = double ? { time: 0, x: 0, y: 0 } : { time: now, x: event.screenX, y: event.screenY }
+  if (double) {
+    void toggleMaximize()
+    return
+  }
   void windowDrag('caption')
 }
 async function toggleMaximize(event?: MouseEvent) {
@@ -117,7 +127,7 @@ onUnmounted(() => {
       <div v-for="edge in resizeEdges" :key="edge" class="resize-edge" :class="`edge-${edge}`" @mousedown.left.prevent="windowDrag(edge)"></div>
     </template>
     <aside>
-      <div class="brand" @mousedown="startDrag" @dblclick="toggleMaximize"><img :src="logo" alt=""><strong>TaroDisk</strong></div>
+      <div class="brand" @mousedown="startDrag"><img :src="logo" alt=""><strong>TaroDisk</strong></div>
       <nav>
         <section v-for="group in groups" :key="group.key">
           <button v-if="!compact" class="group-toggle" :aria-expanded="!folded[group.key]" @click="folded[group.key]=!folded[group.key]">{{ t(group.key) }}<ChevronDown/></button>
@@ -134,7 +144,7 @@ onUnmounted(() => {
       </footer>
     </aside>
     <main>
-      <header class="top" @mousedown="startDrag" @dblclick="toggleMaximize">
+      <header class="top" @mousedown="startDrag">
         <button class="iconbtn" :aria-label="t(compact?'web.expand':'web.collapse')" :data-tip="t(compact?'web.expand':'web.collapse')" @click="compact=!compact"><PanelLeft/></button>
         <h1>{{title(active)}}</h1>
         <span v-if="state.admin" class="admin-badge" :data-tip="t('admin.title_badge')"><ShieldCheck/></span>

@@ -1154,6 +1154,8 @@
   "dash.trend_title": "Evolução do espaço",
   "dash.trend_need": "As mudanças aparecem após duas ou mais análises completas do mesmo escopo.",
   "dash.trend_growth": "Pastas que mais cresceram desde {when}",
+  "dash.trend_since": "{change} desde {when}",
+  "dash.trend_vs_previous": "{change} em relação à verificação anterior",
   "dash.trend_no_growth": "Nenhuma pasta cresceu.",
   "dash.last_cleanup": "Última limpeza: {when}, {size} processados ({done}/{total} itens concluídos)",
   "dash.no_cleanup": "Nenhuma limpeza ainda",

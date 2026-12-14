@@ -1154,6 +1154,8 @@
   "dash.trend_title": "용량 추이",
   "dash.trend_need": "같은 범위를 두 번 이상 전체 스캔하면 여기에 변화가 표시됩니다.",
   "dash.trend_growth": "{when} 이후 가장 많이 늘어난 폴더",
+  "dash.trend_since": "{when} 이후 {change}",
+  "dash.trend_vs_previous": "이전 검사 대비 {change}",
   "dash.trend_no_growth": "늘어난 폴더가 없습니다.",
   "dash.last_cleanup": "최근 정리: {when}, {size} 처리 ({total}개 중 {done}개 완료)",
   "dash.no_cleanup": "정리 기록이 없습니다",
