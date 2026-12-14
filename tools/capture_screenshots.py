@@ -319,10 +319,97 @@ def demo_dashboard():
 
 demo_dashboard()  # module level: the spawned controller process needs it as well
 
+
+# Space Overview needs a finished scan: a made-up one of demo drive D:, same size as on the dashboard.
+DEMO_DRIVES = {'C:\\': (953, 86), 'D:\\': (1863, 612)}  # GB total, GB free
+DEMO_FOLDERS = {  # leaf folder -> (GB, files): only D:, many top-level folders so its map shows many kinds
+    'D:\\': [(r'D:\SteamLibrary\steamapps\common', 274.0, 118000), (r'D:\SteamLibrary\steamapps\shadercache', 6.0, 5200), (r'D:\Videos', 168.0, 860),
+             (r'D:\Backup', 132.0, 52000), (r'D:\AI\ComfyUI\models', 96.0, 240), (r'D:\AI\ollama', 28.0, 60),
+             (r'D:\VirtualBox VMs', 88.0, 40), (r'D:\Photos', 74.0, 26000), (r'D:\Epic Games', 64.0, 31000),
+             (r'D:\Projects\Premiere', 58.0, 3400), (r'D:\code', 52.0, 410000), (r'D:\Downloads', 46.0, 1320),
+             (r'D:\Archive', 41.0, 7200), (r'D:\Recordings', 37.0, 210), (r'D:\Music', 34.0, 2900),
+             (r'D:\Documents', 28.0, 8800), (r'D:\ISO', 22.0, 14)],
+}
+DEMO_ROOT_FILES = {'D:\\': []}
+
+
+def demo_drive_metrics(self, path):
+    total, free = DEMO_DRIVES.get(path, (0, 0))
+    if not total:
+        return None, None, None, None
+    return total * GB, (total - free) * GB, free * GB, (total - free) / total
+
+
+def demo_disk_usage(path):
+    total, free = DEMO_DRIVES.get(str(path)[:2].upper() + '\\', (0, 0))
+    if not total:
+        raise OSError('not a demo drive')
+    return shutil._ntuple_diskusage(total * GB, (total - free) * GB, free * GB)
+
+
+disk_app.App.drive_metrics = demo_drive_metrics
+# The scope line and drive bars would show this PC's own disks otherwise.
+disk_app.shutil = type('DemoShutil', (), {name: staticmethod(value) if callable(value) else value
+                                          for name, value in vars(shutil).items() if not name.startswith('__')})
+disk_app.shutil.disk_usage = staticmethod(demo_disk_usage)
+
+
+def make_scan_db(directory):
+    """A finished, normalized scan of the demo drives, with the last-scan.json that restores it."""
+    import sqlite3
+    import engine
+    database = directory / 'scan-demo.sqlite'
+    database.unlink(missing_ok=True)
+    connection = sqlite3.connect(database)
+    connection.executescript(engine.SCHEMA)
+    connection.execute(f'PRAGMA user_version = {engine.SCHEMA_VERSION}')
+    connection.execute("INSERT INTO strings (id, val) VALUES (1, '')")
+    sizes, counts, direct = {}, {}, {}
+    for drive, leaves in DEMO_FOLDERS.items():
+        sizes.setdefault(drive, 0)
+        counts.setdefault(drive, 0)
+        for leaf, gb, count in leaves:
+            parts = leaf.split('\\')
+            for depth in range(1, len(parts) + 1):
+                folder = drive if depth == 1 else '\\'.join(parts[:depth])
+                sizes[folder] = sizes.get(folder, 0) + int(gb * GB)
+                counts[folder] = counts.get(folder, 0) + count
+            direct[leaf] = [(f'{Path(leaf).name}-{n}.bin', int(gb * GB) // 3 + (int(gb * GB) % 3 if n == 0 else 0))
+                            for n in range(3)]
+        for name, gb in DEMO_ROOT_FILES[drive]:
+            for folder in (drive,):
+                sizes[folder] += int(gb * GB)
+                counts[folder] += 1
+            direct.setdefault(drive, []).append((name, int(gb * GB)))
+    ids = {}
+    for number, folder in enumerate(sorted(sizes, key=lambda path: (path.count('\\'), path)), start=1):
+        ids[folder] = number
+        parent = None if folder.endswith(':\\') else (str(Path(folder).parent) if Path(folder).parent.parent != Path(folder).parent
+                                                       else str(Path(folder).parent))
+        connection.execute('INSERT INTO folders_raw (id, path, parent_id, size, count) VALUES (?, ?, ?, ?, ?)',
+                           (number, folder, ids.get(parent), sizes[folder], counts[folder]))
+    for index, (folder, files) in enumerate(direct.items()):
+        for name, size in files:
+            mtime = int((NOW - (index * 37 % 400) * DAY) * 1e9)
+            connection.execute(
+                'INSERT INTO files_raw (folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime) '
+                "VALUES (?, ?, ?, 'other', 1, ?, 1, ?, ?, ?)",
+                (ids[folder], name, Path(name).suffix.lower(), 'green' if 'shadercache' in folder else 'red',
+                 size, mtime, mtime))
+    connection.commit()
+    connection.close()
+    total = sum(sizes[drive] for drive in DEMO_FOLDERS)
+    files = sum(counts[drive] for drive in DEMO_FOLDERS)
+    (directory / 'last-scan.json').write_text(json.dumps({
+        'database': database.name, 'count': files, 'total': total, 'skipped': 0,
+        'date': int((NOW - 2 * 3600) * 1e9), 'partial': False, 'scope': 'D:\\', 'choice': 'D:\\',
+        'folder': None, 'elapsed': 41.6, 'fast': True}), encoding='utf-8')
+
 SHOT_SIZE = (1542, 979)  # physical pixels; the website lays screenshots out at this size
 # (controller page, file name stem). Management pages get their first row selected so the detail panel shows.
 SHOTS = (
     ('dashboard', 'dashboard'),
+    ('overview', 'overview'),
     ('quick', 'quick-clean'),
     ('projects', 'projects'),
     ('ai', 'ai-models'),
@@ -429,6 +516,7 @@ def write_caches_for_locale(locale_code: str):
         (devpages.DATA / f'{name}.json').write_text(json.dumps({'time': NOW, 'data': payload}, ensure_ascii=False),
                                                     encoding='utf-8')
     write_history()
+    make_scan_db(devpages.DATA)
 
 
 def capture_locale(locale_code: str):
@@ -476,10 +564,12 @@ def capture_locale(locale_code: str):
                     api.request('management.select', {'mode': mode, 'value': rows[SELECT_ROW[mode]]['id']})
                 # Requests from here leave the window's own poll seeing "no change", so press the page's
                 # button in the window as well: an action always returns the full state, which Vue draws.
-                label = json.dumps(t('nav.' + mode))
+                label = json.dumps(t(f'mode.{mode}.title' if mode == 'overview' else 'nav.' + mode))
                 window.evaluate_js(f"document.querySelector('aside button[aria-label={label}]').click()")
                 if mode == 'dashboard':
                     until("!document.querySelector('.spin')", 15)
+                if mode == 'overview' and not until("document.querySelectorAll('.drive-map .map-cell').length > 10", 20):
+                    raise RuntimeError('the drive maps never appeared')
                 # Wait for the poll to render the page, then for animations and images to settle.
                 if not until(f"document.querySelector('header.top h1')?.textContent.trim() === {label}", 15):
                     raise RuntimeError(f'the window did not open {mode}')
@@ -512,6 +602,8 @@ def capture_locale(locale_code: str):
 DOCS_COPIES = (
     ('dashboard-zh-tw.png', 'dashboard-zh-tw.png'),
     ('dashboard-en.png', 'dashboard-en.png'),
+    ('overview-zh-tw.png', 'overview-zh-tw.png'),
+    ('overview-en.png', 'overview-en.png'),
     ('quick-clean-zh-tw.png', 'quick-clean.png'),
     ('quick-clean-en.png', 'quick-clean-en.png'),
     ('projects-zh-tw.png', 'projects-zh-tw.png'),
