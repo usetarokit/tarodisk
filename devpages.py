@@ -458,7 +458,8 @@ class QuickClean(Page):
             self.touched = set(data.get('touched', []))
             for target in cleaners.CATALOG:
                 if target.key in self.measures:
-                    if self.reason(target):
+                    # An item that is no longer safe in this version stays ticked only if the user ticked it.
+                    if self.reason(target) or (target.safety != cleaners.SAFE and target.key not in self.touched):
                         self.checked.discard(target.key)
                     self.render(target.key)
             self.update_summary()

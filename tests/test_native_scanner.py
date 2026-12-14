@@ -1,3 +1,4 @@
+import aging
 import os
 import shutil
 import sqlite3
@@ -103,7 +104,7 @@ class NativeScannerTests(unittest.TestCase):
             for fpath, content, mt in files_spec:
                 fpath.parent.mkdir(parents=True, exist_ok=True)
                 fpath.write_bytes(content)
-                os.utime(fpath, (mt, mt))
+                aging.age(fpath, mt)
 
             fixed_now = time.time()
             env_patch = {
@@ -300,7 +301,7 @@ class NativeScannerTests(unittest.TestCase):
             excl_file.write_bytes(b'c' * 999)
 
             old_ns = int((time.time() - 10 * 86400) * 1e9)
-            os.utime(old_file, ns=(old_ns, old_ns))
+            aging.age(old_file, old_ns / 1e9)
 
             t_all = cleaners.Target('t_all', 'windows', (str(root),), cleaners.SAFE, min_age_days=0)
             t_old = cleaners.Target('t_old', 'windows', (str(root),), cleaners.SAFE, min_age_days=5)

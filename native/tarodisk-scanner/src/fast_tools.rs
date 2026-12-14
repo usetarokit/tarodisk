@@ -125,9 +125,13 @@ fn find_data_attrs_and_size(data: &WIN32_FIND_DATAW) -> (u32, u32, bool, i64, i6
         0
     };
     let sz = ((data.nFileSizeHigh as i64) << 32) | (data.nFileSizeLow as i64);
-    let ft = ((data.ftLastWriteTime.dwHighDateTime as u64) << 32)
+    // A file's age is the later of its write and creation times: a file just unpacked from an
+    // archive keeps an old write time but is new to this disk, and must not count as old.
+    let written = ((data.ftLastWriteTime.dwHighDateTime as u64) << 32)
         | (data.ftLastWriteTime.dwLowDateTime as u64);
-    (attrs, tag, is_dir, sz, filetime_to_ns(ft))
+    let created = ((data.ftCreationTime.dwHighDateTime as u64) << 32)
+        | (data.ftCreationTime.dwLowDateTime as u64);
+    (attrs, tag, is_dir, sz, filetime_to_ns(written.max(created)))
 }
 
 struct FindGuard(HANDLE);
@@ -196,7 +200,7 @@ fn measure_single_dir(
             }
             let name = wide_to_string(&data.cFileName);
             if name != "." && name != ".." {
-                let (attrs, tag, is_dir, sz, mtime_ns) = find_data_attrs_and_size(&data);
+                let (attrs, tag, is_dir, sz, age_ns) = find_data_attrs_and_size(&data);
                 if !is_unsafe_attrs(attrs, tag) {
                     let entry_path = join_win(&folder, &name);
                     if !is_excluded_within(&entry_path, exclusions) {
@@ -209,7 +213,7 @@ fn measure_single_dir(
                         } else {
                             total_size += sz;
                             total_files += 1;
-                            if cutoff_ns.map_or(true, |cut| mtime_ns <= cut) {
+                            if cutoff_ns.map_or(true, |cut| age_ns <= cut) {
                                 total_eligible += sz;
                             }
                         }

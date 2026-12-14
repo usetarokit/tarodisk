@@ -1,3 +1,4 @@
+import aging
 import os
 import tempfile
 import threading
@@ -41,7 +42,7 @@ class MonitoredItemTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b'x' * 10)
             then = time.time() - days * cleaners.DAY
-            os.utime(path, (then, then))
+            aging.age(path, then)
             return path
 
         gone = [put('a-updater/installer.exe', 30), put('a-updater/pending/a.exe', 30), put('b-updater/package.7z', 30)]

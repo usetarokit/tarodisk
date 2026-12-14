@@ -104,7 +104,7 @@ GROUPS = ('windows', 'browsers', 'office', 'pkg', 'ide', 'ai', 'containers')
 
 CATALOG = (
     # Windows
-    Target('user_temp', 'windows', (r'%TEMP%',), SAFE, min_age_days=1),
+    Target('user_temp', 'windows', (r'%TEMP%',), SAFE, min_age_days=7),
     Target('windows_temp', 'windows', (rf'{W}\Temp',), SAFE, min_age_days=7, admin=True),
     Target('wu_download', 'windows', (rf'{W}\SoftwareDistribution\Download',), SAFE, min_age_days=10, admin=True),
     # electron-updater keeps each app's last installer here. Only its known files are listed, so other
@@ -144,9 +144,9 @@ CATALOG = (
     Target('office_updates', 'office',
            (r'%ProgramFiles%\Microsoft Office\Updates\Download', r'%ProgramFiles(x86)%\Microsoft Office\Updates\Download'),
            SAFE, min_age_days=10, admin=True),
-    Target('office_addins', 'office', (rf'{L}\Microsoft\Office\16.0\Wef',), SAFE,
+    Target('office_addins', 'office', (rf'{L}\Microsoft\Office\16.0\Wef',), COST,
            processes=('WINWORD.EXE', 'EXCEL.EXE', 'POWERPNT.EXE', 'OUTLOOK.EXE')),
-    Target('outlook_attachments', 'office', (rf'{L}\Microsoft\Windows\INetCache\Content.Outlook',), SAFE,
+    Target('outlook_attachments', 'office', (rf'{L}\Microsoft\Windows\INetCache\Content.Outlook',), COST,
            processes=('OUTLOOK.EXE',)),
     Target('office_filecache', 'office', (rf'{L}\Microsoft\Office\16.0\OfficeFileCache',), COST,
            processes=('WINWORD.EXE', 'EXCEL.EXE', 'POWERPNT.EXE', 'OUTLOOK.EXE', 'ONENOTE.EXE')),
@@ -164,7 +164,7 @@ CATALOG = (
     Target('bun', 'pkg', (rf'{U}\.bun\install\cache',), SAFE, command=('bun', 'pm', 'cache', 'rm')),
     Target('pip', 'pkg', (rf'{L}\pip\Cache', rf'{L}\pip\cache'), SAFE, command=('pip', 'cache', 'purge')),
     Target('uv', 'pkg', (rf'{L}\uv\cache',), SAFE, command=('uv', 'cache', 'clean')),
-    Target('poetry', 'pkg', (rf'{L}\pypoetry\Cache',), SAFE),
+    Target('poetry', 'pkg', (rf'{L}\pypoetry\Cache\cache', rf'{L}\pypoetry\Cache\artifacts'), SAFE),
     Target('conda', 'pkg',
            (rf'{U}\anaconda3\pkgs', rf'{U}\miniconda3\pkgs', rf'{U}\miniforge3\pkgs', rf'{U}\mambaforge\pkgs',
             rf'{U}\.conda\pkgs', rf'{P}\anaconda3\pkgs', rf'{P}\miniconda3\pkgs'), SAFE,
@@ -181,7 +181,7 @@ CATALOG = (
     Target('go_mod', 'pkg', (rf'{U}\go\pkg\mod',), COST, command=('go', 'clean', '-modcache')),
     Target('pub', 'pkg', (rf'{L}\Pub\Cache',), COST, command=('dart', 'pub', 'cache', 'clean', '-f')),
     Target('composer', 'pkg', (rf'{L}\Composer',), SAFE, command=('composer', 'clear-cache')),
-    Target('deno', 'pkg', (rf'{L}\deno',), SAFE),
+    Target('deno', 'pkg', tuple(rf'{L}\deno\{name}' for name in ('remote', 'deps', 'gen', 'npm', 'registries')), SAFE),
     Target('vcpkg', 'pkg', (rf'{L}\vcpkg\archives', rf'{L}\vcpkg\downloads'), SAFE),
     Target('sccache', 'pkg', (rf'{L}\Mozilla\sccache\cache',), SAFE),
     Target('node_gyp', 'pkg', (rf'{L}\node-gyp\Cache', rf'{L}\electron\Cache', rf'{L}\electron-builder\Cache'), SAFE),
@@ -302,6 +302,13 @@ def cloud_folder(meta):
     return bool(attrs & REPARSE) and (tag & CLOUD_TAG_MASK) == CLOUD_TAG and not attrs & OFFLINE
 
 
+def file_age_time(meta):
+    """The later of write and creation time. A file just unpacked from an archive keeps an old
+    write time but is new on this disk, so it must not count as old."""
+    created = getattr(meta, 'st_birthtime', None)
+    return max(meta.st_mtime, meta.st_ctime if created is None else created)
+
+
 def unsafe(meta):
     """Links, mount points and online-only placeholders: never followed, never counted."""
     if cloud_folder(meta):
@@ -417,7 +424,7 @@ def measure(target, cancel, running=frozenset(), excluded=()):
                 continue
             result.size += file_meta.st_size
             result.files += 1
-            if file_meta.st_mtime <= cutoff:
+            if file_age_time(file_meta) <= cutoff:
                 result.eligible += file_meta.st_size
     return result
 
@@ -464,7 +471,7 @@ def measure_batch(targets, cancel, running=frozenset(), excluded=(), on_target=N
                 if not (excluded and any(within(plain_path(path), root) for root in excluded)):
                     result.size += meta.st_size
                     result.files += 1
-                    if meta.st_mtime <= cutoff:
+                    if file_age_time(meta) <= cutoff:
                         result.eligible += meta.st_size
             else:
                 dir_roots.append(path)
@@ -646,7 +653,7 @@ def prepare(target, cancel, excluded=()):
         try:
             identity = cleanup_identity(path, meta)
             if stat.S_ISREG(meta.st_mode):
-                if meta.st_mtime > cutoff:
+                if file_age_time(meta) > cutoff:
                     return None
                 plan.size += meta.st_size
                 plan.files += 1
