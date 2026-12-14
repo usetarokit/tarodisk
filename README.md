@@ -38,13 +38,33 @@ Download the installer or portable ZIP from [GitHub Releases](https://github.com
 
 > **Updating from v0.3.4 or earlier:** download and run the new installer once; your settings and results in `%LOCALAPPDATA%\TaroKit\DiskInspector` are kept. From v0.3.5 on, the installed edition offers **Update now** in the app. The new interface uses Microsoft Edge WebView2, which Windows 11 includes and Windows 10 gets with Edge; without it TaroDisk opens its original interface.
 
-> **Windows SmartScreen:** The v0.3.8 installer is unsigned. Windows may show “Windows protected your PC” the first time you open it. If you obtained the installer from a source you trust and want to continue, select **More info → Run anyway**.
+> **Windows SmartScreen:** the first time you open the installer, Windows may show “Windows protected your PC”. This is expected for a new unsigned app and does not mean a virus was found: select **More info → Run anyway**. See [“Windows protected your PC”](#windows-protected-your-pc) below for why and how to check your download.
 
 **Install from PowerShell.** Open PowerShell in the folder containing the installer and run the command below. It waits for silent installation to finish. Open the app from Start afterward.
 
 ```powershell
 Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.8.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
 ```
+
+### Windows protected your PC
+
+The first time you open the TaroDisk installer, Microsoft Defender SmartScreen may show a blue window: “Microsoft Defender SmartScreen prevented an unrecognized app from starting.” It has not found a virus. Windows simply does not know this new program yet.
+
+**How to continue**
+
+1. Select **More info**.
+2. Check that the app is `TaroKit-DiskInspector-Setup-<version>.exe` and the publisher reads **Unknown publisher**.
+3. Select **Run anyway** and finish the setup wizard.
+
+**Why it appears.** SmartScreen looks at two things: whether a program carries a paid code signing certificate, and how much download reputation the file has built up. TaroDisk is a free, open source personal project without a code signing certificate, which costs a fee every year, and each new version starts with few downloads, so Windows labels it unrecognized.
+
+**Questions**
+
+- **Does this mean it has a virus?** No. The window means Windows has not yet seen enough people run this file; it did not detect malware. When Microsoft Defender does detect a threat, it shows a different warning and blocks or quarantines the file.
+- **How can I check my download was not changed?** Download only from [tarokit.com](https://tarokit.com/en/tarodisk/) or [GitHub Releases](https://github.com/usetarokit/tarodisk/releases). Every release includes `SHA256SUMS-<version>.txt`. Run `Get-FileHash .\TaroKit-DiskInspector-Setup-<version>.exe` in PowerShell and compare the hash with the one in that file. You can also upload the file to VirusTotal yourself.
+- **How is the installer made?** The full source code is in this repository under GPL-3.0. Released files are built from it by Windows CI on GitHub Actions (`.github/workflows/windows.yml`), and the build logs are public.
+- **Does TaroDisk upload my files or data?** No. Scanning and cleaning happen on your PC. The app only reads `release.json` from tarokit.com to check for a new version and sends no file names, paths, user names or identifiers. You can turn automatic update checks off in Settings. On the Games page, **Look Up Names Online** contacts the Steam store only after you press it and confirm.
+- **Does the portable ZIP show it too? Will it appear every time?** The portable app may show the same window the first time you run it after extracting; continue the same way. It usually appears only the first time you open a freshly downloaded file. **Update now** in the installed edition checks the signature of the update information and the installer's size and SHA-256 before installing.
 
 ### First scan
 
@@ -171,13 +191,33 @@ TaroDisk（磁碟巡覽）協助 Windows 開發者與本機 AI 使用者找出�
 
 > **從 v0.3.4 或更早版本更新：** 請下載新版安裝檔執行一次，`%LOCALAPPDATA%\TaroKit\DiskInspector` 內的設定與結果都會保留。從 v0.3.5 起，安裝版可在程式內按「立即更新」。新介面使用 Microsoft Edge WebView2：Windows 11 內建，Windows 10 安裝 Edge 時也會一併安裝；沒有 WebView2 時會改開傳統介面。
 
-> **Windows SmartScreen 提示：** v0.3.8 安裝檔尚未使用程式碼簽章憑證簽署。首次開啟時，Windows 可能顯示「Windows 已保護您的電腦」。確認安裝檔來自可信來源後，可點選「其他資訊」→「仍要執行」繼續安裝。
+> **Windows SmartScreen 提示：** 第一次開啟安裝檔時，Windows 可能顯示「Windows 已保護您的電腦」。這是未簽章的新程式常見的提示，不代表偵測到病毒：點「其他資訊」→「仍要執行」即可。原因和如何確認檔案沒被動過，請見下方[「Windows 已保護您的電腦」說明](#windows-已保護您的電腦)。
 
 **PowerShell 靜默安裝。** 在安裝檔所在的資料夾開啟 PowerShell 並執行以下指令。安裝完成後，從開始功能表開啟程式。
 
 ```powershell
 Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.8.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
 ```
+
+### Windows 已保護您的電腦
+
+第一次開啟 TaroDisk 安裝檔時，Microsoft Defender SmartScreen 可能會跳出藍色視窗：「Microsoft Defender SmartScreen 已防止某個無法辨識的應用程式啟動。」這不是偵測到病毒，而是 Windows 還「不認識」這個新程式。
+
+**如何繼續安裝**
+
+1. 點「其他資訊」。
+2. 確認「應用程式」是 `TaroKit-DiskInspector-Setup-<版本>.exe`，「發行者」顯示「未知的發行者」。
+3. 點「仍要執行」，依安裝精靈完成。
+
+**為什麼會出現？** SmartScreen 主要看兩件事：程式有沒有付費的程式碼簽章憑證，以及這個檔案累積了多少下載信譽。TaroDisk 是免費開源的個人專案，目前沒有購買每年都要付費的程式碼簽章憑證；每個新版本剛發布時下載數也還少，所以會被標成「無法辨識」。
+
+**常見問題**
+
+- **這代表有病毒嗎？** 不是。這個視窗表示 Windows 還沒看過足夠多人使用這個檔案，不是掃到惡意程式。如果 Microsoft Defender 真的偵測到威脅，會顯示另一種警告，並直接封鎖或隔離檔案。
+- **怎麼確認我下載的檔案沒有被動過？** 只從 [tarokit.com](https://tarokit.com/tw/tarodisk/) 或 [GitHub Releases](https://github.com/usetarokit/tarodisk/releases) 下載。每個版本都附 `SHA256SUMS-<版本>.txt`，可在 PowerShell 執行 `Get-FileHash .\TaroKit-DiskInspector-Setup-<版本>.exe`，把結果和檔案中的值比對，一致就是原檔。也可以自行上傳到 VirusTotal 檢查。
+- **安裝檔是怎麼做出來的？** 完整原始碼以 GPL-3.0 公開在這個儲存庫。發行檔由 GitHub Actions 的 Windows CI（`.github/workflows/windows.yml`）從公開原始碼建置，建置紀錄任何人都看得到。
+- **TaroDisk 會上傳我的檔案或資料嗎？** 不會。掃描和清理都在你的電腦上完成。程式只會向 tarokit.com 讀取 `release.json` 確認有沒有新版本，不送出檔名、路徑、使用者名稱或任何識別碼，也可以在設定中關閉自動檢查更新。遊戲頁的「線上查詢名稱」只有在你按下並確認後，才會向 Steam 商店送出遊戲 ID 或名稱。
+- **可攜版也會出現嗎？以後每次都會跳嗎？** 可攜版解壓縮後第一次執行，也可能出現同樣的視窗，做法相同。通常只在第一次開啟剛下載的檔案時出現。安裝版的「立即更新」會先驗證更新資訊的數位簽章，以及安裝檔的大小與 SHA-256，才會安裝。
 
 ### 設計與建置
 
