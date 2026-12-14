@@ -66,6 +66,34 @@ PAGE_KEYS = {'dashboard', 'history', 'quick', 'projects', 'ai', 'games', 'apps',
 DRIVE_CHILDREN_NORMALIZED = ('SELECT path, size, count FROM folders_raw WHERE parent_id = '
                              '(SELECT id FROM folders_raw WHERE path=?) AND size > 0 ORDER BY size DESC LIMIT 16')
 DRIVE_CHILDREN = 'SELECT path, size, count FROM folders WHERE parent = ? AND size > 0 ORDER BY size DESC LIMIT 16'
+DIRECT_FILES_SIZE = ('SELECT COALESCE(SUM(size), 0) FROM files_raw WHERE folder_id = '
+                     '(SELECT id FROM folders_raw WHERE path=?)')
+
+
+def direct_files_size(connection, folder):
+    """Bytes of the files directly in folder (not in its subfolders), or None when unknown."""
+    try:
+        return connection.execute(DIRECT_FILES_SIZE, (folder,)).fetchone()[0]
+    except sqlite3.Error:
+        return None
+
+
+def remainder_tiles(rest, direct, total):
+    """Split what a folder map's tiles leave out into ('direct', size) and ('other', size) parts.
+
+    Without a known direct size the whole rest stays one 'mixed' part, as before. Parts under 1%
+    of the total are left out, like any tile too small to read.
+    """
+    if rest <= 0 or total <= 0:
+        return []
+    if direct is None:
+        parts = [('mixed', rest)]
+    else:
+        direct = min(max(direct, 0), rest)
+        parts = [('direct', direct), ('other', rest - direct)]
+    return [(kind, size) for kind, size in parts if size > 0 and size / total >= 0.01]
+
+
 DRIVE_MAPS_ALWAYS_OPEN = 2  # up to this many drives every map is shown; with more, a click opens one
 VIZ_MODES = {'types', 'age', 'models', 'large', 'dupes', 'downloads', 'old', 'all', 'growth', 'plan'}
 VERDICT_COLORS = {verdict.GREEN: ('#14532d', '#e8f7ee'), verdict.AMBER: ('#7c4a03', '#fff5e3'),
@@ -754,6 +782,7 @@ class App:
         self.chart_expanded = False
         self.chart_parent_total = 0
         self.drive_children = {}  # drive path -> [(folder path, size, count)] for the drive list's maps
+        self.direct_sizes = {}  # folder or drive path -> size of the files directly in it, for the maps
         self.expanded_drives = set()  # with three or more drives, the ones whose map is open
         self.is_admin = cleaners.is_admin()
         self.mft_chip = None
@@ -1634,8 +1663,11 @@ class App:
             if self.closing:
                 continue
             if event == 'view':
-                token, columns, rows, chart, preserve, children = value
+                token, columns, rows, chart, preserve, children, direct = value
                 if token == self.view_token:
+                    if direct != self.direct_sizes:
+                        self.direct_sizes = direct
+                        preserve = False
                     label = self.count_label(self.page_count[1]) if not self.loading_count else (
                         t('page.counting', page=self.page + 1) if rows or self.page else '')
                     if children != self.drive_children:
@@ -2874,7 +2906,13 @@ class App:
                         children[row['path']] = [tuple(child) for child in connection.execute(
                             DRIVE_CHILDREN_NORMALIZED if engine.is_normalized(connection) else DRIVE_CHILDREN,
                             (row['path'],)).fetchall()]
-                self.events.put(('view', (token, columns, rows, chart, preserve_scroll, children)))
+                # The map's grey tile splits into the files directly in a folder and the folders too
+                # small to get a tile of their own, so a click on "direct files" lists what it says.
+                direct = {}
+                if mode == 'overview' and engine.is_normalized(connection):
+                    for owner in (children if children else ([folder] if folder is not None else [])):
+                        direct[owner] = direct_files_size(connection, owner)
+                self.events.put(('view', (token, columns, rows, chart, preserve_scroll, children, direct)))
                 # The chart first: it is what the page is about. The page count is only the footer.
                 stage = 'chart'
                 if mode in VIZ_MODES and not viz_hit:
@@ -3540,15 +3578,8 @@ class App:
             for idx, row in enumerate(rows)
         ]
         remainder = max(0, level_total - shown_sum)
-        if self.folder is not None and remainder > 0 and remainder / level_total >= 0.01:
-            tiles.append({
-                'path': None,
-                'size': remainder,
-                'count': 0,
-                'label': t('chart.direct_and_other'),
-                'color': '#8d8299',
-                'special': ('direct_files', self.folder),
-            })
+        if self.folder is not None:
+            tiles.extend(self.remainder_chart_tiles(self.folder, remainder, level_total))
             tiles.sort(key=lambda item: item['size'], reverse=True)
         rects = charts.squarify([item['size'] for item in tiles], unit(6), unit(30), width, height)
         largest = max((item['size'] for item in tiles), default=0) or 1
@@ -3689,6 +3720,15 @@ class App:
             bbox = self.chart.bbox(tid)
             lx = (bbox[2] if bbox else lx + unit(60)) + unit(14)
 
+    def remainder_chart_tiles(self, folder, remainder, total):
+        """Grey tiles for what a map leaves out: the folder's own files and its smaller folders."""
+        labels = {'direct': t('chart.direct_files'), 'other': t('chart.other_folders'),
+                  'mixed': t('chart.direct_and_other')}
+        colors = {'direct': '#8d8299', 'other': '#b3aabd', 'mixed': '#8d8299'}
+        return [{'path': None, 'size': size, 'count': 0, 'label': labels[kind], 'color': colors[kind],
+                 'special': ('other_folders' if kind == 'other' else 'direct_files', folder)}
+                for kind, size in remainder_tiles(remainder, self.direct_sizes.get(folder), total)]
+
     def draw_drive_map(self, index, drive_row, x, y, width, height, font, unit):
         """Folder treemap of one drive's top level, drawn under its bar on the drive list."""
         drive = drive_row['path']
@@ -3699,9 +3739,7 @@ class App:
         tiles = [{'path': path, 'size': size, 'count': count, 'label': Path(path).name or path, 'special': None}
                  for path, size, count in children if size > 0]
         remainder = max(0, drive_total - sum(tile['size'] for tile in tiles))
-        if remainder > 0 and remainder / drive_total >= 0.01:
-            tiles.append({'path': None, 'size': remainder, 'count': 0, 'label': t('chart.direct_and_other'),
-                          'special': ('direct_files', drive)})
+        tiles.extend(self.remainder_chart_tiles(drive, remainder, drive_total))
         tiles.sort(key=lambda tile: tile['size'], reverse=True)
         if not tiles:
             return
@@ -3714,7 +3752,7 @@ class App:
             tag = f'dtile{index}_{number}'
             pct = tile['size'] / drive_total * 100
             if tile['special'] is not None:
-                color = '#8d8299'
+                color = tile['color']
                 self.chart_special_actions[tag] = tile['special']
                 self.chart_tooltips[tag] = f"{drive} · {tile['label']}\n{pretty(tile['size'])} ({pct:.1f}%)"
             else:
@@ -3807,6 +3845,11 @@ class App:
                 self.hide_chart_tooltip()
                 self.show('all', folder=target_folder)
                 return
+            if kind == 'other_folders':  # the folder list holds them all, largest first
+                self.hide_chart_tooltip()
+                if target_folder != self.folder:
+                    self.open_folder(target_folder)
+                return
         path = self.chart_paths.get(tag)
         if path is not None:
             self.hide_chart_tooltip()
@@ -3817,7 +3860,7 @@ class App:
         tag = self.chart_tag_at_cursor()
         if tag in self.chart_special_actions:
             kind, path = self.chart_special_actions[tag]
-            if kind not in ('direct_files', 'toggle_drive'):
+            if kind not in ('direct_files', 'other_folders', 'toggle_drive'):
                 return
         else:
             path = self.chart_paths.get(tag)

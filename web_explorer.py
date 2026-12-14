@@ -11,7 +11,7 @@ import verdict
 import windows
 from app import (
     MODEL_COLORS, PAGE, age_labels, drill_origin, is_drive_root, model_filter_options,
-    model_group_options, pretty, scope_all, scope_custom, verdict_filter_options,
+    model_group_options, pretty, remainder_tiles, scope_all, scope_custom, verdict_filter_options,
 )
 from i18n import t
 
@@ -77,12 +77,22 @@ def folder_items(app, view, rows, total, parent):
                          pct=size / max(1, total) * 100, count=count),
         })
     rest = total - sum(size for _, size, _ in rows)
-    if parent and rest > 0 and rest / max(1, total) >= 0.01:
-        items.append({
-            'id': view.target(app.show, 'all', folder=parent),
-            'label': t('chart.direct_and_other'), 'value': rest, 'subtitle': pretty(rest),
-            'color': '#94a3b8',
-        })
+    if not parent:
+        return items
+    # The folder's own files and its folders too small for a tile: "Direct files" lists exactly
+    # the files it counts, and the smaller folders are in the folder list, largest first.
+    for kind, size in remainder_tiles(rest, app.direct_sizes.get(parent), total):
+        pct = size / max(1, total) * 100
+        if kind == 'other':
+            item = {'label': t('chart.other_folders'), 'color': '#cbd5e1',
+                    'tooltip': t('chart.other_folders_tip', size=pretty(size), pct=pct)}
+            if parent != app.folder:
+                item['id'] = view.target(app.open_folder, parent)
+        else:
+            item = {'id': view.target(app.show, 'all', folder=parent), 'color': '#94a3b8',
+                    'label': t('chart.direct_files' if kind == 'direct' else 'chart.direct_and_other')}
+        item.update(value=size, subtitle=pretty(size))
+        items.append(item)
     return items
 
 
