@@ -15,6 +15,7 @@ import json
 import os
 import sqlite3
 import tempfile
+import time
 from pathlib import Path
 
 VERSION = 1
@@ -70,6 +71,13 @@ def load(database):
     except (OSError, ValueError, TypeError, KeyError):
         pass
     return None
+
+
+def age_cutoffs(now=None, days=(30, 90, 365)):
+    """The File age band limits in ns, newest first. Each is the last nanosecond of a day, so a
+    file list filtered with `mtime > cutoff` holds exactly the files this summary counts per day."""
+    now = time.time() if now is None else now
+    return tuple((int((now - day * 86_400) * 1_000_000_000) // DAY_NS + 1) * DAY_NS - 1 for day in days)
 
 
 def _day(ns):

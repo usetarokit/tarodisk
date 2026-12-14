@@ -2531,7 +2531,7 @@ class App:
                 values.append(search)
             sql_key = 'size' if key in ('share', 'disk_total', 'disk_used', 'disk_free', 'disk_pct') else key
             return columns, self.sorted_query(base_folders, where, sql_key, descending, columns, 'path'), values
-        cutoffs = [int((time.time() - days * engine.DAY) * 1_000_000_000) for days in (30, 90, 365)]
+        cutoffs = list(scansummary.age_cutoffs())  # whole days, as the age chart counts them
         bins = 'CASE WHEN mtime > ? THEN 0 WHEN mtime > ? THEN 1 WHEN mtime > ? THEN 2 ELSE 3 END'
         if mode in ('types', 'age'):
             group = 'kind' if mode == 'types' else 'age'
@@ -2947,13 +2947,11 @@ class App:
         if mode == 'types':
             return ('types', self.query_text, preview)
         if mode in ('age', 'old'):
-            cutoffs = tuple(int((time.time() - days * engine.DAY) * 1_000_000_000) for days in (30, 90, 365))
-            return ('age', cutoffs, preview)
+            return ('age', scansummary.age_cutoffs(), preview)
         if mode == 'models':
             return ('models', self.query_text)
         if mode in ('large', 'dupes', 'downloads', 'old', 'all'):
-            cutoffs = (tuple(int((time.time() - days * engine.DAY) * 1_000_000_000) for days in (30, 90, 365))
-                       if self.age_filter is not None else ())
+            cutoffs = scansummary.age_cutoffs() if self.age_filter is not None else ()
             large_min = (self.minimum(quiet=True, variable=self.large_threshold) or engine.GIB // 2) if mode == 'large' else None
             old_cutoff = int((time.time() - (self.old_days(quiet=True) or 365) * engine.DAY) * 1_000_000_000) if mode == 'old' else None
             dl_roots = tuple(self.download_roots()) if mode == 'downloads' else ()
@@ -3488,6 +3486,9 @@ class App:
             elif (self.mode == 'overview' and self.folder is not None and self.db is not None
                   and not self.query_text and self.chart_parent_total > 1):
                 empty = t('empty.no_subfolders')
+            elif (self.mode == 'all' and self.file_folder is not None and self.db is not None
+                  and not self.query_text and self.type_filter is None and self.age_filter is None):
+                empty = t('empty.no_direct_files')
             elif self.mode == 'dupes' and self.db is not None and self.dupe_summary is None:
                 empty = t('empty.dupes')
             elif self.mode == 'models' and self.model_summary is None:

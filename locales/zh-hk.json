@@ -294,6 +294,7 @@
   "empty.no_scan": "開始掃描後，結果會顯示在此。",
   "empty.no_match": "目前沒有符合條件的項目。",
   "empty.no_subfolders": "這個資料夾沒有子資料夾。點上方圖表的「本層檔案」可列出其中的檔案。",
+  "empty.no_direct_files": "這個資料夾這一層沒有檔案，空間都在子資料夾裡。返回資料夾即可查看。",
   "empty.scanning": "掃描中，目前暫未有符合此檢視的項目。",
   "empty.dupes": "設定最小 GB，再按「比對內容」。",
   "empty.models": "正在自動偵測 ComfyUI；如未找到請按「範圍與比對」選擇模型及工作流程資料夾。",

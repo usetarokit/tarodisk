@@ -294,6 +294,7 @@
   "empty.no_scan": "Results will appear here after you start a scan.",
   "empty.no_match": "No items match the current filter.",
   "empty.no_subfolders": "This folder has no subfolders. Click \"Direct files\" on the map above to list its files.",
+  "empty.no_direct_files": "No files directly in this folder: its space is all in subfolders. Go back to the folder to see them.",
   "empty.scanning": "Scanning… no matching items for this view yet.",
   "empty.dupes": "Set Min GB and click Compare.",
   "empty.models": "Auto-detecting ComfyUI… or click Folders & Audit to pick model and workflow folders.",

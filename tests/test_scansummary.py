@@ -50,6 +50,22 @@ class ScanSummaryTests(unittest.TestCase):
         self.assertEqual(scansummary.by_advice(rows, kind='other'), {'red': (6, 2)})
         self.assertEqual(scansummary.by_advice(rows, band=3, cutoffs=self.cutoffs()), {'red': (6, 2)})
 
+    def test_age_bands_match_the_file_list_on_the_boundary_day(self):
+        # A file 30 days old to the hour lands in the same band in the chart and in the list it opens.
+        now = time.time()
+        files = [('doc', 'amber', 1, int((now - 30 * 86_400 + offset) * 1e9))
+                 for offset in (-7200, -60, 0, 60, 7200, 40_000, -40_000)]
+        database = Path(self.tmp.name) / 'boundary.sqlite'
+        make_db(database, files)
+        cutoffs = scansummary.age_cutoffs(now)
+        chart = scansummary.by_age_band(scansummary.build(database), cutoffs)
+        with sqlite3.connect(database) as db:
+            for band in range(4):
+                listed = db.execute('SELECT count(*) FROM files_raw WHERE (CASE WHEN mtime > ? THEN 0 WHEN mtime > ? '
+                                    'THEN 1 WHEN mtime > ? THEN 2 ELSE 3 END) = ?', (*cutoffs, band)).fetchone()[0]
+                self.assertEqual(listed, chart.get(band, (0, 0))[1], band)
+        db.close()
+
     def test_sidecar_is_reused_until_the_database_changes(self):
         scansummary.build(self.db)
         self.assertTrue(scansummary.summary_path(self.db).name.endswith('.sqlite.summary.json'))

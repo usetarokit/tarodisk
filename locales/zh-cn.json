@@ -294,6 +294,7 @@
   "empty.no_scan": "开始扫描后，结果将显示在这里。",
   "empty.no_match": "当前没有符合条件的项目。",
   "empty.no_subfolders": "这个文件夹没有子文件夹。点击上方图表的“本层文件”可列出其中的文件。",
+  "empty.no_direct_files": "这个文件夹这一层没有文件，空间都在子文件夹里。返回文件夹即可查看。",
   "empty.scanning": "扫描中，当前还没有符合此视图的项目。",
   "empty.dupes": "设置最小 GB，然后点击“比对内容”。",
   "empty.models": "正在自动检测 ComfyUI；未找到时请点击“范围与比对”选择模型和工作流文件夹。",

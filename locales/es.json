@@ -294,6 +294,7 @@
   "empty.no_scan": "Los resultados aparecerán aquí cuando inicies un escaneo.",
   "empty.no_match": "Ningún elemento coincide con el filtro actual.",
   "empty.no_subfolders": "Esta carpeta no tiene subcarpetas. Haz clic en \"Archivos directos\" en el mapa para ver sus archivos.",
+  "empty.no_direct_files": "No hay archivos directamente en esta carpeta: todo su espacio está en subcarpetas. Vuelve a la carpeta para verlas.",
   "empty.scanning": "Escaneando… todavía no hay elementos que coincidan con esta vista.",
   "empty.dupes": "Establece los GB mín. y haz clic en Comparar.",
   "empty.models": "Detectando ComfyUI automáticamente… o haz clic en Carpetas y auditoría para elegir carpetas de modelos y flujos.",
