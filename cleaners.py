@@ -100,7 +100,7 @@ def electron_app(base):
                   'DawnGraphiteCache', 'DawnWebGPUCache'))
 
 
-GROUPS = ('windows', 'browsers', 'office', 'pkg', 'ide', 'ai', 'containers')
+GROUPS = ('windows', 'browsers', 'office', 'pkg', 'ide', 'ai', 'media', 'containers')
 
 CATALOG = (
     # Windows
@@ -126,6 +126,11 @@ CATALOG = (
     Target('shader_cache', 'windows',
            (rf'{L}\D3DSCache', rf'{L}\NVIDIA\DXCache', rf'{L}\NVIDIA\GLCache', rf'{L}\AMD\DxCache',
             rf'{L}\AMD\DxcCache', rf'{L}\AMD\GLCache', rf'{L}\Intel\ShaderCache', rf'{L}Low\NVIDIA\PerDriverVersion\DXCache'), COST),
+    # Graphics driver installers NVIDIA App or GeForce Experience downloaded and unpacked, one set per
+    # driver version. The installed driver does not use them; they allow reinstalling it offline.
+    Target('nvidia_installers', 'windows',
+           (rf'{P}\NVIDIA Corporation\NVIDIA App\UpdateFramework\ota-artifacts', rf'{P}\NVIDIA Corporation\Downloader',
+            r'%SystemDrive%\NVIDIA\DisplayDriver'), COST, min_age_days=7, admin=True),
     Target('recyclebin', 'windows', (), COST),
     Target('windows_old', 'windows', (r'%SystemDrive%\Windows.old',), INFO),
     Target('hiberfil', 'windows', (r'%SystemDrive%\hiberfil.sys',), INFO),
@@ -213,6 +218,10 @@ CATALOG = (
     Target('lmstudio', 'ai', (rf'{U}\.lmstudio\models', rf'{U}\.cache\lm-studio\models'), INFO),
 
     Target('chrome_ai', 'ai', (rf'{L}\Google\Chrome*\User Data\OptGuideOnDeviceModel',), INFO),
+
+    # Video editors. Only the caches: projects and drafts are elsewhere and never listed.
+    Target('capcut', 'media', (rf'{L}\CapCut\User Data\Cache', rf'{L}\JianyingPro\User Data\Cache'), COST,
+           processes=('CapCut.exe', 'JianyingPro.exe')),
 
     # Containers
     Target('docker', 'containers',

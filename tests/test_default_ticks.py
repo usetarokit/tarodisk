@@ -13,7 +13,8 @@ class DefaultTickTests(unittest.TestCase):
 
     def test_items_that_can_hold_user_work_are_not_ticked_by_default(self):
         # Outlook saves edits of an opened attachment only in Content.Outlook; Wef keeps add-in state.
-        for key in ('outlook_attachments', 'office_addins'):
+        # Driver installers allow an offline reinstall; CapCut effects are downloaded again while editing.
+        for key in ('outlook_attachments', 'office_addins', 'nvidia_installers', 'capcut'):
             self.assertNotEqual(cleaners.BY_KEY[key].safety, cleaners.SAFE, key)
 
     def test_cache_roots_skip_environments_and_program_data(self):
