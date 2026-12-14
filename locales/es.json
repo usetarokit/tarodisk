@@ -890,7 +890,7 @@
   "ntfs.err.bad_size": "Tamaño de archivo MFT no válido",
   "ntfs.err.overlap": "Los tramos de datos $MFT se superponen o su inicio no coincide",
   "ntfs.err.missing_times": "A la entrada MFT le faltan marcas de tiempo o la carpeta tiene varias rutas",
-  "ntfs.err.unsafe_name": "La MFT contiene un nombre de archivo no seguro para mostrar",
+  "ntfs.err.unsafe_name": "Omitido: Windows reserva este nombre (como nul) o no puede abrirlo normalmente",
   "ntfs.err.no_root": "No se encontró el registro del directorio raíz NTFS",
   "ntfs.err.incomplete": "Escaneo $MFT incompleto",
   "ntfs.err.ext_mismatch": "Los registros de extensión MFT no coinciden con los registros base",

@@ -890,7 +890,7 @@
   "ntfs.err.bad_size": "잘못된 MFT 파일 크기",
   "ntfs.err.overlap": "$MFT 데이터 런이 겹치거나 시작 위치가 일치하지 않음",
   "ntfs.err.missing_times": "MFT 항목에 타임스탬프가 없거나 폴더에 여러 경로가 있음",
-  "ntfs.err.unsafe_name": "MFT에 안전하게 표시할 수 없는 파일명이 포함됨",
+  "ntfs.err.unsafe_name": "건너뜀: Windows 예약 이름(nul 등)이거나 일반적인 방법으로 열 수 없는 이름입니다",
   "ntfs.err.no_root": "NTFS 루트 디렉터리 레코드를 찾을 수 없음",
   "ntfs.err.incomplete": "불완전한 $MFT 스캔",
   "ntfs.err.ext_mismatch": "MFT 확장 레코드가 기본 레코드와 일치하지 않음",

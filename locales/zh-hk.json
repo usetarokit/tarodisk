@@ -890,7 +890,7 @@
   "ntfs.err.bad_size": "MFT 檔案大小無效",
   "ntfs.err.overlap": "$MFT 資料區重疊或起點不一致",
   "ntfs.err.missing_times": "MFT 檔案缺少時間戳或資料夾有多個路徑",
-  "ntfs.err.unsafe_name": "MFT 含無法安全顯示的檔名",
+  "ntfs.err.unsafe_name": "已略過：Windows 保留名稱（如 nul）或無法正常開啟的檔名",
   "ntfs.err.no_root": "找不到 NTFS 根目錄記錄",
   "ntfs.err.incomplete": "$MFT 掃描不完整",
   "ntfs.err.ext_mismatch": "MFT 延伸記錄與主記錄不一致",

@@ -19,7 +19,7 @@ use crate::mft::{
     coalesce_block_runs, max_blocks_per_read, MftError, ParsedRecord, VolumeMftHandle, RECORDS_PER_BLOCK, REF_MASK, ROOT_RECORD,
 };
 use crate::model::{
-    age_sensitive_flag, is_unsafe_attrs, join_win, AgeSensitiveEntry, CachedDirEntry, FileRow,
+    age_sensitive_flag, is_unsafe_attrs, join_win, mark_unsafe_name, AgeSensitiveEntry, CachedDirEntry, FileRow,
     FolderNode, IssueRow, MftCacheData, StringPool, DAY_NS, MAX_ISSUES,
 };
 use crate::win_walk::{format_link_reason, live_check_reparse_or_recall};
@@ -1528,7 +1528,7 @@ fn assemble_parsed_blocks(
                 continue;
             }
             if !is_safe_filename(&name, inv_utf16) {
-                return Err(MftError::Unsupported(config.strings.ntfs_unsafe_name.clone()));
+                attrs = mark_unsafe_name(attrs);
             }
             valid_links.push((pref, name, inv_utf16));
         }

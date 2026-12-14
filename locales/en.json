@@ -890,7 +890,7 @@
   "ntfs.err.bad_size": "Invalid MFT file size",
   "ntfs.err.overlap": "$MFT data runs overlap or start mismatch",
   "ntfs.err.missing_times": "MFT entry missing timestamps or folder has multiple paths",
-  "ntfs.err.unsafe_name": "MFT contains unsafe filename",
+  "ntfs.err.unsafe_name": "Skipped: Windows reserves this name (such as nul) or cannot open it normally",
   "ntfs.err.no_root": "NTFS root directory record not found",
   "ntfs.err.incomplete": "Incomplete $MFT scan",
   "ntfs.err.ext_mismatch": "MFT extension records do not match base records",

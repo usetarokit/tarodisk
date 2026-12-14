@@ -890,7 +890,7 @@
   "ntfs.err.bad_size": "MFT ファイルサイズが無効です",
   "ntfs.err.overlap": "$MFT データランが重複しているか開始位置が一致しません",
   "ntfs.err.missing_times": "MFT エントリにタイムスタンプがないか、フォルダーに複数パスがあります",
-  "ntfs.err.unsafe_name": "安全に表示できないファイル名が MFT に含まれています",
+  "ntfs.err.unsafe_name": "スキップ: Windows の予約名（nul など）または通常の方法で開けない名前です",
   "ntfs.err.no_root": "NTFS ルートディレクトリレコードが見つかりません",
   "ntfs.err.incomplete": "$MFT スキャンが不完全です",
   "ntfs.err.ext_mismatch": "MFT 拡張レコードがベースレコードと一致しません",

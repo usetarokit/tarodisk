@@ -309,6 +309,25 @@ class ConflictedEntry:
         raise OSError(t('ntfs.err.conflict_skipped'))
 
 
+# Not a Windows attribute: marks a record whose name Windows cannot open normally (`nul`,
+# `con.txt`, `name.`). The record is listed as skipped instead of stopping the fast scan;
+# the scanner in native/ uses the same bit (UNSAFE_NAME_ATTR).
+UNSAFE_NAME = 0x80000000
+
+
+@dataclass(slots=True)
+class UnsafeNameEntry:
+    name: str
+    path: str
+
+    def stat(self, *, follow_symlinks=False):
+        # Never opened: the path would reach the device (`nul`) or another item, not this record.
+        raise OSError(t('ntfs.err.unsafe_name'))
+
+    def is_symlink(self):
+        return False
+
+
 @dataclass(slots=True)
 class AttributeCheckEntry:
     name: str
@@ -349,12 +368,21 @@ class Index:
             if conflicts and name in conflicts:
                 yield ConflictedEntry(name, child, parent, conflicts[name], self.trace)
                 continue
+            if meta.st_file_attributes & UNSAFE_NAME:
+                yield UnsafeNameEntry(name, child)
+                continue
             if meta.st_file_attributes & 0x40000 and not meta.st_file_attributes & (0x1000 | 0x400000):
                 yield AttributeCheckEntry(name, child, reference, self.directories)
                 continue
             if stat.S_ISDIR(meta.st_mode) and not cleaners.unsafe(meta):
                 self.directories[child] = reference
             yield Entry(name, child, meta)
+
+
+def unsafe_name(name):
+    """Names Windows cannot open by path as they are: reserved device names, a trailing dot or space."""
+    return (not name or name.endswith(('.', ' ')) or bool(INVALID_NAME.search(name))
+            or name.split('.', 1)[0].rstrip().upper() in _RESERVED_BASES)
 
 
 def decode_records(block, sector, size, start):
@@ -399,14 +427,14 @@ def build_index(root, reader, cancel, progress, trace=None, cache=None):
             # enumeration results. The EA attribute confirms the on-disk meaning.
             attrs &= ~0x40000
         # Files with no default data stream (for example, ADS-only files) have size zero.
+        if any(unsafe_name(name) for parent, name in links
+               if parent & REF_MASK >= 16 or parent & REF_MASK == ROOT_RECORD):
+            attrs = attrs & ~0x40000 | UNSAFE_NAME  # skipped, and never checked live by path
         meta = EntryMeta(stat.S_IFDIR if record.directory else stat.S_IFREG, record.size or 0, modified, created, attrs,
                          record.tag)
         for parent, name in links:
             if parent & REF_MASK < 16 and parent & REF_MASK != ROOT_RECORD:
                 continue
-            if (not name or name.endswith(('.', ' ')) or INVALID_NAME.search(name)
-                    or name.split('.', 1)[0].rstrip().upper() in _RESERVED_BASES):
-                raise UnsupportedMft(t('ntfs.err.unsafe_name'))
             siblings = children[parent]
             if name in siblings:
                 if trace:

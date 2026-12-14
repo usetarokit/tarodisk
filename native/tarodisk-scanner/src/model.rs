@@ -237,7 +237,21 @@ pub fn plain_win(path: &str) -> String {
     }
 }
 
+/// Not a Windows attribute: the MFT scan sets it on a record whose name Windows cannot open
+/// normally (`nul`, `con.txt`, `name.`), so the record is skipped like a link instead of
+/// stopping the whole fast scan. The highest bit is unused by every FILE_ATTRIBUTE_* value.
+pub const UNSAFE_NAME_ATTR: u32 = 0x8000_0000;
+
+/// Marks a record as unsafe by name. Clears the recall bit too, so no live check of the path
+/// (which would open the device `nul`, not the file) runs and replaces the attributes.
+pub fn mark_unsafe_name(attrs: u32) -> u32 {
+    (attrs & !0x40000) | UNSAFE_NAME_ATTR
+}
+
 pub fn is_unsafe_attrs(attrs: u32, reparse_tag: u32) -> bool {
+    if (attrs & UNSAFE_NAME_ATTR) != 0 {
+        return true;
+    }
     const REPARSE: u32 = 0x400;
     const OFFLINE_RECALL: u32 = 0x1000 | 0x40000 | 0x400000;
     const CLOUD_TAG: u32 = 0x9000_001A;

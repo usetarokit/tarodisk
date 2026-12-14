@@ -300,6 +300,9 @@ pub fn check_root_accessible(root: &str, strings: &EngineStrings) -> Result<(), 
 
 pub fn format_link_reason(path: &str, attrs: u32, is_dir: bool, strings: &EngineStrings) -> String {
     const REPARSE: u32 = 0x400;
+    if (attrs & crate::model::UNSAFE_NAME_ATTR) != 0 {
+        return strings.ntfs_unsafe_name.clone();
+    }
     if (attrs & REPARSE) != 0 {
         let ext = extended_win(path);
         let target = std::fs::read_link(&ext)

@@ -652,6 +652,19 @@ mod tests {
     }
 
     #[test]
+    fn test_unsafe_name_skips_record_instead_of_scan() {
+        use crate::model::{mark_unsafe_name, UNSAFE_NAME_ATTR};
+        // A plain file named `nul` is skipped like a link, never treated as a normal file.
+        let marked = mark_unsafe_name(0x20);
+        assert!(is_unsafe_attrs(marked, 0));
+        // Even a hydrated cloud folder (otherwise safe) is skipped when its name is unsafe.
+        assert!(is_unsafe_attrs(mark_unsafe_name(0x410), 0x9000_001A));
+        // The recall bit is cleared so no live check opens the path (it would open the device).
+        assert_eq!(mark_unsafe_name(0x40020) & 0x40000, 0);
+        assert_ne!(marked & UNSAFE_NAME_ATTR, 0);
+    }
+
+    #[test]
     fn test_filetime_conversion() {
         assert_eq!(filetime_to_ns(116_444_736_000_000_000), 0);
         assert_eq!(filetime_to_ns(0), 0);

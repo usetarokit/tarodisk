@@ -21,7 +21,7 @@ use crate::classifier::{
 use crate::config::{EngineStrings, ScanConfig};
 use crate::events::Emitter;
 use crate::model::{
-    age_sensitive_flag, filetime_to_ns, is_unsafe_attrs, join_win, to_wide_null, wide_to_string,
+    age_sensitive_flag, filetime_to_ns, is_unsafe_attrs, join_win, mark_unsafe_name, to_wide_null, wide_to_string,
     AgeSensitiveEntry, CachedDirEntry, FileRow, FolderNode, IssueRow, MftCacheData, StringPool,
     MAX_ISSUES,
 };
@@ -1892,13 +1892,16 @@ pub fn build_full_mft_inventory(
             attrs &= !0x40000;
         }
         let size = rec.size.unwrap_or(0);
-        for (parent_ref, name, inv_utf16) in links {
+        if links.iter().any(|(parent_ref, name, inv_utf16)| {
+            let p_idx = parent_ref & REF_MASK;
+            (p_idx >= 16 || p_idx == ROOT_RECORD) && !is_safe_filename(name, *inv_utf16)
+        }) {
+            attrs = mark_unsafe_name(attrs);
+        }
+        for (parent_ref, name, _inv_utf16) in links {
             let p_idx = parent_ref & REF_MASK;
             if p_idx < 16 && p_idx != ROOT_RECORD {
                 continue;
-            }
-            if !is_safe_filename(&name, inv_utf16) {
-                return Err(MftError::Unsupported(config.strings.ntfs_unsafe_name.clone()));
             }
             let e_idx = arena_entries.len() as u32;
             arena_entries.push(ChildEntry {

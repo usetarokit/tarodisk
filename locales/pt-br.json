@@ -890,7 +890,7 @@
   "ntfs.err.bad_size": "Tamanho de arquivo MFT inválido",
   "ntfs.err.overlap": "Sobreposição ou incompatibilidade de início nas execuções de dados $MFT",
   "ntfs.err.missing_times": "Entrada MFT sem carimbos de data/hora ou pasta com múltiplos caminhos",
-  "ntfs.err.unsafe_name": "MFT contém nome de arquivo inseguro",
+  "ntfs.err.unsafe_name": "Ignorado: o Windows reserva este nome (como nul) ou não consegue abri-lo normalmente",
   "ntfs.err.no_root": "Registro do diretório raiz NTFS não encontrado",
   "ntfs.err.incomplete": "Varredura $MFT incompleta",
   "ntfs.err.ext_mismatch": "Registros de extensão MFT não correspondem aos registros base",
