@@ -3,7 +3,7 @@
 ; while preserving user data in %LOCALAPPDATA%\TaroKit\DiskInspector.
 
 #ifndef AppVersion
-  #define AppVersion "0.3.8"
+  #define AppVersion "0.3.9"
 #endif
 
 #ifndef BundleDir
