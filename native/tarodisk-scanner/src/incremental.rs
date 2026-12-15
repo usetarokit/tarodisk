@@ -458,7 +458,7 @@ fn try_incremental_inner(
         }
     }
 
-    let mut live_dir_cache: HashMap<u64, Option<(u32, u32, bool, i64, u64)>> = HashMap::new();
+    let mut live_dir_cache: HashMap<u64, Option<LiveDir>> = HashMap::new();
     let mut live_dir_blocks: HashSet<i32> = HashSet::new();
 
     let mut new_dirs_parsed: HashMap<u64, (u64, String, u32, u32, i64, i32)> = HashMap::new();
@@ -488,12 +488,15 @@ fn try_incremental_inner(
                     } else {
                         let uns = if needs_live_dir_check(*attrs) && !old_d.path.is_empty() {
                             live_dir_blocks.insert(*rec_blk);
-                            let live = live_dir_cache.entry(r).or_insert_with(|| {
-                                live_check_reparse_or_recall(&old_d.path)
+                            // old_d.path is the path from the previous scan. If an ancestor was renamed it no
+                            // longer leads here, so only a lookup that found this very directory is cached; a miss
+                            // stays uncached and build_updated_dirs re-checks the directory at its new path.
+                            let live = live_check_at_old_path(&mut live_dir_cache, r, &old_d.path, |p| {
+                                live_check_reparse_or_recall(p)
                                     .ok()
                                     .map(|(la, lt, ld, _, lm, _, li)| (la, lt, ld, lm, li))
                             });
-                            match *live {
+                            match live {
                                 Some((lattrs, ltag, lis_dir, _, lino))
                                     if lino == r && lis_dir =>
                                 {
@@ -1785,6 +1788,27 @@ fn needs_live_dir_check(attrs: u32) -> bool {
     (attrs & 0x40000) != 0 && (attrs & (0x1000 | 0x400000)) == 0
 }
 
+type LiveDir = (u32, u32, bool, i64, u64);
+
+/// Live check of directory `r` at its path from the previous scan. If an ancestor was renamed, that path no longer
+/// leads to `r`, so only a lookup that found `r` itself is cached; a miss stays uncached and the directory is checked
+/// again at its new path once paths are resolved.
+fn live_check_at_old_path(
+    cache: &mut HashMap<u64, Option<LiveDir>>,
+    r: u64,
+    old_path: &str,
+    check: impl FnOnce(&str) -> Option<LiveDir>,
+) -> Option<LiveDir> {
+    if let Some(cached) = cache.get(&r) {
+        return *cached;
+    }
+    let fresh = check(old_path);
+    if matches!(fresh, Some((_, _, true, _, ino)) if ino == r) {
+        cache.insert(r, fresh);
+    }
+    fresh
+}
+
 fn prune_unreachable_dirs(dirs: &mut HashMap<u64, CachedDirEntry>, root_ref: u64) {
     if !dirs.contains_key(&root_ref) {
         dirs.clear();
@@ -2119,6 +2143,22 @@ mod tests {
         assert_eq!(coalesce_block_runs(&[u32::MAX - 1, u32::MAX], 8), vec![(u32::MAX - 1, 2)]);
         assert_eq!(max_blocks_per_read(32 * 1024), 128);
         assert_eq!(max_blocks_per_read(u64::MAX), 1);
+    }
+
+    #[test]
+    fn test_old_path_live_check_caches_only_a_hit_on_the_same_dir() {
+        let mut cache: HashMap<u64, Option<LiveDir>> = HashMap::new();
+        // Ancestor renamed: the old path is gone, so the miss must not be cached for later lookups.
+        assert_eq!(live_check_at_old_path(&mut cache, 20, "C:\\Old\\Sub", |_| None), None);
+        assert!(!cache.contains_key(&20));
+        // The old path now names a different directory: not cached either.
+        let other = Some((0x10, 0, true, 1, 99));
+        assert_eq!(live_check_at_old_path(&mut cache, 20, "C:\\Old\\Sub", |_| other), other);
+        assert!(!cache.contains_key(&20));
+        // The old path still leads to this directory: cached and reused without another lookup.
+        let hit = Some((0x410, 0x9000_001A, true, 5, 20));
+        assert_eq!(live_check_at_old_path(&mut cache, 20, "C:\\Old\\Sub", |_| hit), hit);
+        assert_eq!(live_check_at_old_path(&mut cache, 20, "C:\\Old\\Sub", |_| panic!("cached")), hit);
     }
 
     #[test]

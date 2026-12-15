@@ -461,6 +461,13 @@ class DesktopBridgeTests(unittest.TestCase):
                 web_management.action(fake_app, 'revealPreview', {'mode': 'projects', 'value': '0'})
                 reveal.assert_called_once_with(str(fresh), directory=False)
 
+            # A repeat preview within the TTL is served from the cache, but a cleanup action drops it.
+            old_small.unlink()
+            self.assertEqual(web_management.action(fake_app, 'preview', {'mode': 'projects'})['totalFiles'], 3)
+            page.delete = lambda: None
+            web_management.action(fake_app, 'apply', {'mode': 'projects'})
+            self.assertEqual(web_management.action(fake_app, 'preview', {'mode': 'projects'})['totalFiles'], 2)
+
     def test_bridge_grants_foreground_for_actions_not_polling(self):
         class FakePipe:
             def __init__(self):

@@ -1662,6 +1662,9 @@ class App:
                 break
             if self.closing:
                 continue
+            if event == 'call':  # a worker thread's follow-up that must run on the Tk thread
+                value()
+                continue
             if event == 'view':
                 token, columns, rows, chart, preserve, children, direct = value
                 if token == self.view_token:
@@ -4494,6 +4497,14 @@ class App:
             if dialog.get('_discovering'):
                 return
             dialog['_discovering'] = True
+            detect = next((b for b in dialog.get('buttons', ()) if b.get('key') == 'detect'), None)
+
+            def show_busy(busy):
+                # The search can take a while; the button says so and cannot be pressed again meanwhile.
+                if detect is not None:
+                    detect.update(busy=busy, label=t('dialog.detecting_comfy' if busy else 'dialog.detect_comfy'))
+
+            show_busy(True)
             roots = [path for path, fixed in self.drive_list if fixed]
 
             def work():
@@ -4504,7 +4515,9 @@ class App:
 
                 def finish():
                     dialog['_discovering'] = False
-                    if self.closing:
+                    show_busy(False)
+                    # Closed meanwhile: its lists are gone, and a "not found" notice would come out of nowhere.
+                    if self.closing or not any(entry['dialog'] is dialog for entry in devpages.web_dialogs.queue):
                         return
                     for additions, current in ((found_models, paths(dialog, 'models')), (found_workflows, paths(dialog, 'workflows'))):
                         if current is None:
@@ -4514,10 +4527,8 @@ class App:
                     if not found_models and not found_workflows:
                         devpages.inform(self.root, t('dialog.not_found_title'), t('dialog.not_found_msg'))
 
-                try:
-                    self.root.after(0, finish)
-                except tk.TclError:
-                    dialog['_discovering'] = False
+                # Tk is not thread safe: hand the result to the Tk thread through the event queue.
+                self.events.put(('call', finish))
 
             threading.Thread(target=work, name='comfy-discover', daemon=True).start()
 

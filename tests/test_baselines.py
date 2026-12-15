@@ -179,6 +179,19 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(self.growth(now, listed[0][1]), {'C:\\a.txt': (11, 'grown')})
         self.assertEqual(self.growth(now, listed[1][1]), {'C:\\a.txt': (10, 'grown')})
 
+    def test_pruning_leaves_a_temp_another_scan_is_writing(self):
+        folder = engine.baselines_dir(self.directory)
+        folder.mkdir(exist_ok=True)
+        writing = folder / f'history-{engine.scope_hash(["C:\\"])}-1-2-3.tmp'
+        leftover = folder / 'trend-old.tmp'
+        writing.write_bytes(b'in progress')
+        leftover.write_bytes(b'crash')
+        old = time.time() - engine.STALE_TEMP_SECONDS - 60
+        os.utime(leftover, (old, old))
+        engine.prune_baselines(self.directory, ['C:\\'])
+        self.assertTrue(writing.exists())
+        self.assertFalse(leftover.exists())
+
     def test_an_old_file_of_a_scan_already_in_the_history_is_removed(self):
         day = int(datetime(2026, 12, 1, 12).timestamp()) * NS
         self.auto_save('s1.sqlite', [('C:\\a.txt', 10)], day)

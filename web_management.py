@@ -239,6 +239,7 @@ def _collect_preview(roots, *, min_age_days=0, limit=80, max_entries=2500, timeo
 
 
 _PREVIEW_TTL_SECONDS = 10.0
+_READ_ONLY_ACTIONS = frozenset({'page', 'select', 'sort', 'preview', 'revealPreview', 'reveal', 'askAi', 'askAiPreview'})
 
 
 def _cached_preview(page, cache_key, builder):
@@ -471,6 +472,9 @@ def action(app, name, args):
     # A completed worker can still have UI events pending. Let the page finish draining those first.
     if _busy(page):
         return
+    if name not in _READ_ONLY_ACTIONS:
+        # Cleaning, deleting, uninstalling or rescanning can change what a preview lists.
+        page._web_preview_cache = None
     ids = _ids(page, mode)
     focus = page.tree.focus()
     if name == 'page' and type(value) is int and mode != 'quick':

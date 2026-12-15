@@ -18,7 +18,11 @@ PROVIDER_MAP = {item[0]: item for item in PROVIDERS}
 PROVIDER_IDS = frozenset(PROVIDER_MAP)
 _PUBLIC_PROFILES = frozenset({'public', 'default', 'default user', 'all users'})
 _USERS_DIR_RE = re.compile(
-    r'(?:\\\\\?\\(?:UNC\\)?)?(?:[A-Za-z]:|\\\\[^\\/\s]+(?:[\\/][^\\/\s]+)?)[\\/]Users[\\/]([^\\/\s"\'<>|:;,\)\]\}]+)',
+    # The profile name may hold spaces ("John Smith"): take up to four words when the same separator as the one
+    # after "Users" follows them, and only the first word otherwise ("C:\Users\bob and docs/readme" is prose after
+    # a bare profile path, not a profile called "bob and docs").
+    r'(?:\\\\\?\\(?:UNC\\)?)?(?:[A-Za-z]:|\\\\[^\\/\s]+(?:[\\/][^\\/\s]+)?)[\\/]Users(?P<sep>[\\/])'
+    r'(?P<name>[^\\/\s"\'<>|:;,\)\]\}]+(?: [^\\/\s"\'<>|:;,\)\]\}]+){0,3}(?=(?P=sep))|[^\\/\s"\'<>|:;,\)\]\}]+)',
     re.IGNORECASE,
 )
 MAX_URL_PROMPT = 1500
@@ -42,7 +46,7 @@ def redact_text(text: str) -> str:
         result = pattern.sub('%USERPROFILE%', result)
 
     def _mask_user(match):
-        if match.group(1).casefold() in _PUBLIC_PROFILES:
+        if match.group('name').casefold() in _PUBLIC_PROFILES:
             return match.group(0)
         return '%USERPROFILE%'
 

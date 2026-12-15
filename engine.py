@@ -999,6 +999,7 @@ def scan_roots(connection):
 
 
 BASELINE_KEEP = 5
+STALE_TEMP_SECONDS = 6 * 3600  # a baseline temp this old is a leftover from a crash, not a write in progress
 # Version 1 stored every full path (larger than the scan itself); version 2 stores an
 # 8-byte key per path. Version 3 is the automatic history: every kept scan of one scope in
 # a single file, where a file whose size did not change between scans is stored once.
@@ -1117,9 +1118,12 @@ def prune_baselines(directory, roots, keep=BASELINE_KEEP):
     folder = baselines_dir(directory)
     if not folder.is_dir():
         return
+    # Only leftovers: a recent temp may be a history or trend file another scan is writing right now.
+    cutoff = time.time() - STALE_TEMP_SECONDS
     for temp in folder.glob('*.tmp'):
         try:
-            temp.unlink(missing_ok=True)
+            if temp.stat().st_mtime < cutoff:
+                temp.unlink(missing_ok=True)
         except OSError:
             pass
     if not roots:

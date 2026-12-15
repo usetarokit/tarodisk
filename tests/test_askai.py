@@ -34,6 +34,31 @@ class AskAiTests(unittest.TestCase):
                 r'C:\Users\Public\Desktop\readme.txt',
             )
 
+    def test_redact_text_hides_whole_profile_name_with_spaces(self):
+        with patch.dict(os.environ, {'USERPROFILE': r'C:\Users\Alice'}, clear=False), \
+                patch.object(os.path, 'expanduser', return_value=r'C:\Users\Alice'):
+            self.assertEqual(
+                askai.redact_text(r'C:\Users\John Smith\Documents\a.txt'),
+                r'%USERPROFILE%\Documents\a.txt',
+            )
+            self.assertEqual(
+                askai.redact_text(r'Found in D:\Users\Mary Ann Lee\x and E:\Users\bob'),
+                r'Found in %USERPROFILE%\x and %USERPROFILE%',
+            )
+            self.assertEqual(
+                askai.redact_text(r'C:\Users\Public Files\x and C:\Users\Public\y'),
+                r'%USERPROFILE%\x and C:\Users\Public\y',
+            )
+            # Prose after a bare profile path stays: a later "/" is not the separator the path uses.
+            self.assertEqual(
+                askai.redact_text(r'C:\Users\bob and docs/readme'),
+                r'%USERPROFILE% and docs/readme',
+            )
+            self.assertEqual(
+                askai.redact_text('C:/Users/Jo Lee/x.txt'),
+                '%USERPROFILE%/x.txt',
+            )
+
     def test_build_prompt_and_provider_urls_redact_username_and_validate_provider(self):
         with patch.dict(os.environ, {'USERPROFILE': r'C:\Users\Alex'}, clear=False), \
                 patch.object(os.path, 'expanduser', return_value=r'C:\Users\Alex'):

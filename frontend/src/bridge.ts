@@ -104,13 +104,10 @@ const messages = shallowRef<Record<string,string>>(boot.strings)
 document.documentElement.lang = boot.locale
 document.documentElement.dataset.theme = boot.resolvedTheme
 
+// Python formats sizes and counts as en-US ("1,234.5 GB") in every language; match it so one screen never
+// mixes "1,5 GB" from the browser with "1.5 GB" from Python.
 function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
-  const locale = state.value?.locale || boot.locale || 'en-US'
-  try {
-    return value.toLocaleString(locale, options)
-  } catch {
-    return value.toLocaleString('en-US', options)
-  }
+  return value.toLocaleString('en-US', options)
 }
 
 export function t(key: string, args: Record<string, any> = {}): string {

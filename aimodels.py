@@ -426,7 +426,7 @@ def _find_ollama():
 def remove_ollama(model):
     tag = model.extra.get('tag') if isinstance(model.extra, dict) else None
     if not isinstance(tag, str) or not _OLLAMA_TAG_RE.fullmatch(tag):
-        raise OSError(t('ai.err_no_ollama'))
+        raise OSError(t('ai.err_ollama_tag'))
     tool = _find_ollama()
     if not tool:
         raise OSError(t('ai.err_no_ollama'))

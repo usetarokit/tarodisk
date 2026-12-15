@@ -78,7 +78,7 @@ def main():
             if args.db:
                 dest = args.db.absolute()
                 if args.prev and args.prev.resolve() == dest.resolve():
-                    raise OSError('--db and --prev must point to different files')
+                    raise OSError(i18n.t('cli.same_db_prev'))
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 for target in (dest, Path(str(dest) + '.seal'), *(Path(f'{dest}{sfx}') for sfx in ('-wal', '-shm', '-journal'))):
                     target.unlink(missing_ok=True)

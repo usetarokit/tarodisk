@@ -6,7 +6,7 @@ import { act, pending, pretty, t } from './bridge'
 type Item = { text: string; detail: string; size: number; checked: boolean }
 type Section = { title: string; body: string }
 type Group = { key: string; title: string; subtitle: string; paths: string[] }
-type Button = { key: string; label: string }
+type Button = { key: string; label: string; busy?: boolean }
 type Dialog = {
   id: number
   kind: 'confirm' | 'report' | 'info' | 'error' | 'choose' | 'guide' | 'folders'
@@ -168,7 +168,7 @@ function extra(key: string, value?: unknown) {
         </div>
 
         <footer>
-          <button v-for="button in dialog.buttons ?? []" :key="button.key" class="btn extra" :disabled="pending"
+          <button v-for="button in dialog.buttons ?? []" :key="button.key" class="btn extra" :disabled="pending || button.busy"
             @click="extra(button.key)">{{ button.label }}</button>
           <span class="spacer"/>
           <template v-if="asks">
