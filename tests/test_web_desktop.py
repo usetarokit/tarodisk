@@ -483,3 +483,55 @@ class DesktopBridgeTests(unittest.TestCase):
         for path in (*src.glob('*.vue'), *src.glob('*.ts')):
             for key in re.findall(r"\bt\('([\w.]+)'\s*[,)]", path.read_text(encoding='utf-8')):
                 self.assertIn(key, catalog, path.name)
+
+    def test_action_setting_closing_skips_snapshot_and_marks_bridge_closing(self):
+        self.app.relaunch_as_admin.side_effect = lambda: setattr(self.app, 'closing', True)
+        self.control.snapshot.reset_mock()
+
+        class FakePipe:
+            def __init__(self, control):
+                self.control = control
+                self.last = None
+
+            def send_bytes(self, data):
+                name, args = json.loads(data)
+                self.last = json.dumps(self.control.request(name, args)).encode()
+
+            def recv_bytes(self):
+                return self.last
+
+        bridge = web_desktop.Bridge(FakePipe(self.control))
+        reply = bridge.request('admin', {})
+        self.assertEqual(reply, {'closing': True})
+        self.control.snapshot.assert_not_called()
+        self.assertTrue(bridge._closing)
+
+    def test_bridge_request_timeout_returns_busy_without_deadlock(self):
+        pipe = Mock()
+        bridge = web_desktop.Bridge(pipe)
+        bridge._lock.acquire()
+        try:
+            reply = bridge.request('close', {}, timeout=0.05)
+        finally:
+            bridge._lock.release()
+        self.assertEqual(reply, {'busy': True})
+        pipe.send_bytes.assert_not_called()
+
+    def test_bootstrap_merges_fallback_catalog_with_active_locale(self):
+        with patch.object(web_desktop.i18n, 'active_locale', return_value='en'), \
+                patch.object(web_desktop.i18n, '_fallback_catalog', {'fallback.only': 'FB', 'shared': 'TW'}), \
+                patch.object(web_desktop.i18n, '_load_json', return_value={'shared': 'EN'}):
+            reply = self.control.request('bootstrap', {})
+        self.assertEqual(reply['catalog']['fallback.only'], 'FB')
+        self.assertEqual(reply['catalog']['shared'], 'EN')
+
+    def test_i18n_init_does_not_alias_fallback_and_update_settings_leaves_no_tmp(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            settings_path = Path(tmp) / 'settings.json'
+            with patch.object(i18n, 'SETTINGS_FILE', settings_path):
+                i18n.init(i18n.DEFAULT_LOCALE)
+                self.assertIsNot(i18n._catalog, i18n._fallback_catalog)
+                i18n.update_settings(appearance='dark', language='en')
+                self.assertEqual(json.loads(settings_path.read_text(encoding='utf-8'))['appearance'], 'dark')
+                self.assertEqual([p.name for p in Path(tmp).iterdir()], ['settings.json'])

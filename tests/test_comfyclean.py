@@ -77,6 +77,18 @@ class RecycleUnusedTests(unittest.TestCase):
             self.run_cleanup([self.old], workflow_roots=[str(self.flows), str(self.root / 'unplugged')])
         self.assertEqual(self.recycled, [])
 
+    def test_refuses_symlinked_workflow_root_even_with_accepted_issues(self):
+        real_target = self.root / 'real-flows'
+        real_target.mkdir()
+        link = self.root / 'link-flows'
+        try:
+            link.symlink_to(real_target, target_is_directory=True)
+        except OSError:
+            self.skipTest('symlink creation requires privilege')
+        with self.assertRaises(OSError):
+            self.run_cleanup([self.old], accepted_issues=2, workflow_roots=[str(self.flows), str(link)])
+        self.assertEqual(self.recycled, [])
+
     def test_removes_nothing_when_a_new_workflow_cannot_be_read(self):
         (self.flows / 'broken.json').write_text('{not json', encoding='utf-8')
         with self.assertRaises(OSError):

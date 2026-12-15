@@ -4,16 +4,20 @@ An artifact is reported only when the project marker next to it proves what it
 is, for example node_modules beside package.json or target beside Cargo.toml.
 """
 
+import ctypes as ct
 import os
-import shutil
 import stat
 import time
 from contextlib import ExitStack
+from ctypes import wintypes as wt
 from dataclasses import dataclass
 from pathlib import Path
 
 import native_scanner
-from cleaners import cleanup_root, extended, locked_path, plain_path, unsafe, within
+from cleaners import (
+    OFFLINE, REPARSE, FileIDInfo, cleanup_api, cleanup_identity, cleanup_root,
+    cloud_folder, delete_locked, extended, locked_path, unsafe, within,
+)
 from i18n import t
 
 DAY = 86400
@@ -266,6 +270,34 @@ def still_artifact(path):
     return stat.S_ISDIR(meta.st_mode) and not unsafe(meta) and match(name, folder, names) is not None
 
 
+def _delete_reparse_entry(path, expected_meta):
+    """Remove an interior symlink or junction itself without following or altering its target."""
+    kernel = cleanup_api()
+    flags = 0x00200000 | 0x02000000  # OPEN_REPARSE_POINT | BACKUP_SEMANTICS
+    handle = kernel.CreateFileW(extended(path), 0x10000 | 0x80, 1, None, 3, flags, None)
+    if handle == ct.c_void_p(-1).value:
+        raise ct.WinError(ct.get_last_error())
+    try:
+        file_id = FileIDInfo()
+        if not kernel.GetFileInformationByHandleEx(handle, 18, ct.byref(file_id), ct.sizeof(file_id)):
+            raise ct.WinError(ct.get_last_error())
+        meta = os.lstat(extended(path))
+        attrs = getattr(meta, 'st_file_attributes', 0)
+        if ((file_id.volume, int.from_bytes(file_id.file_id, 'little')) != (expected_meta.st_dev, expected_meta.st_ino)
+                or not (stat.S_ISLNK(meta.st_mode) or (attrs & REPARSE))
+                or (attrs & OFFLINE)
+                or cloud_folder(meta)):
+            raise OSError(t('dialog.err_replaced'))
+        if attrs & stat.FILE_ATTRIBUTE_READONLY:
+            info_class, data = 21, wt.DWORD(0x11)
+        else:
+            info_class, data = 4, ct.c_ubyte(1)
+        if not kernel.SetFileInformationByHandle(handle, info_class, ct.byref(data), ct.sizeof(data)):
+            raise ct.WinError(ct.get_last_error())
+    finally:
+        kernel.CloseHandle(handle)
+
+
 def delete(path, errors, excluded=()):
     """Permanently delete a verified artifact folder. Links inside are removed, never followed."""
     if not os.path.lexists(extended(path)):
@@ -282,21 +314,41 @@ def delete(path, errors, excluded=()):
         errors.append(t('projects.err_not_artifact', path=path))
         return False
 
-    def retry(function, target, _):
-        try:
-            meta = os.lstat(target)
-            if stat.S_ISLNK(meta.st_mode) or unsafe(meta):
-                raise OSError(t('engine.err.skip_item', path=plain_path(target)))
-            os.chmod(target, stat.S_IWRITE)
-            function(target)
-        except OSError as error:
-            errors.append(f'{plain_path(target)} · {error.strerror or error}')
+    def remove_dir(dir_path, dir_identity):
+        with locked_path(dir_path, dir_identity):
+            with os.scandir(extended(dir_path)) as entries:
+                names = [entry.name for entry in entries]
+            for name in names:
+                child_path = dir_path / name
+                try:
+                    child_meta = os.lstat(extended(child_path))
+                    attrs = getattr(child_meta, 'st_file_attributes', 0)
+                    is_link = stat.S_ISLNK(child_meta.st_mode) or (
+                        bool(attrs & REPARSE) and not cloud_folder(child_meta) and not (attrs & OFFLINE)
+                    )
+                    if is_link:
+                        _delete_reparse_entry(child_path, child_meta)
+                    elif unsafe(child_meta):
+                        raise OSError(t('engine.err.skip_item', path=child_path))
+                    elif stat.S_ISDIR(child_meta.st_mode):
+                        remove_dir(child_path, cleanup_identity(child_path, child_meta))
+                    elif stat.S_ISREG(child_meta.st_mode):
+                        delete_locked(child_path, cleanup_identity(child_path, child_meta))
+                    else:
+                        raise OSError(t('engine.err.skip_item', path=child_path))
+                except OSError as error:
+                    errors.append(f'{child_path} · {error.strerror or error}')
+        delete_locked(dir_path, dir_identity)
 
     try:
         with ExitStack() as stack:
             for parent, identity in ancestors:
                 stack.enter_context(locked_path(parent, identity))
-            shutil.rmtree(extended(resolved), onexc=retry)
+            root_meta = os.lstat(extended(resolved))
+            if not stat.S_ISDIR(root_meta.st_mode) or unsafe(root_meta) or not still_artifact(str(resolved)):
+                raise OSError(t('projects.err_not_artifact', path=path))
+            root_identity = cleanup_identity(resolved, root_meta)
+            remove_dir(resolved, root_identity)
     except OSError as error:
         errors.append(f'{path} · {error.strerror or error}')
         return False

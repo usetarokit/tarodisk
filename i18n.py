@@ -3,6 +3,7 @@
 import json
 import os
 import sys
+import tempfile
 import threading
 from pathlib import Path
 
@@ -125,13 +126,27 @@ def update_settings(**changes) -> None:
         except (OSError, ValueError):
             data = {}
         data.update(changes)
+        pending = None
         try:
             SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-            pending = SETTINGS_FILE.with_suffix('.json.tmp')
-            pending.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+            with tempfile.NamedTemporaryFile(
+                mode='w',
+                dir=SETTINGS_FILE.parent,
+                prefix='settings-',
+                suffix='.tmp',
+                encoding='utf-8',
+                delete=False,
+            ) as fh:
+                pending = Path(fh.name)
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+                fh.flush()
             os.replace(pending, SETTINGS_FILE)
         except OSError:
-            pass
+            if pending is not None:
+                try:
+                    pending.unlink(missing_ok=True)
+                except OSError:
+                    pass
 
 
 def _read_setting() -> str:
@@ -147,7 +162,7 @@ def init(setting: str | None = None) -> str:
     _configured = setting if setting in ('auto', *SUPPORTED_CODES) else _read_setting()
     _active = detect_windows_locale() if _configured == 'auto' else _configured
     _fallback_catalog = _load_json(DEFAULT_LOCALE)
-    _catalog = _fallback_catalog if _active == DEFAULT_LOCALE else _load_json(_active)
+    _catalog = dict(_fallback_catalog) if _active == DEFAULT_LOCALE else _load_json(_active)
     return _active
 
 

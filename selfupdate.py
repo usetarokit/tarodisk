@@ -106,13 +106,14 @@ def install_scope() -> str | None:
         with contextlib.suppress(OSError):
             with winreg.OpenKey(root, UNINSTALL_KEY, 0, winreg.KEY_READ | winreg.KEY_WOW64_64KEY) as key:
                 location = winreg.QueryValueEx(key, 'InstallLocation')[0]
-            if os.path.normcase(os.path.abspath(location)) == here:
+            if isinstance(location, str) and location and os.path.normcase(os.path.abspath(location)) == here:
                 return scope
     return None
 
 
 def _open(url):
-    return urllib.request.urlopen(urllib.request.Request(url, headers={'User-Agent': 'TaroDisk'}), timeout=TIMEOUT)
+    request = urllib.request.Request(url, headers={'User-Agent': 'TaroDisk'})
+    return updates._HTTPS_OPENER.open(request, timeout=TIMEOUT)
 
 
 def download(version: str, current: str, folder: Path, progress=None, cancelled=lambda: False) -> tuple[Path, dict]:
@@ -179,16 +180,32 @@ def _locked(path):
     kernel = ct.WinDLL('kernel32', use_last_error=True)
     kernel.CreateFileW.argtypes = (wt.LPCWSTR, wt.DWORD, wt.DWORD, ct.c_void_p, wt.DWORD, wt.DWORD, wt.HANDLE)
     kernel.CreateFileW.restype = wt.HANDLE
+    kernel.CloseHandle.argtypes = (wt.HANDLE,)
+    kernel.CloseHandle.restype = wt.BOOL
     handle = kernel.CreateFileW(str(path), 0x80000000, 1, None, 3, 0x80, None)  # GENERIC_READ, share read only
     if handle == wt.HANDLE(-1).value:
         raise ct.WinError(ct.get_last_error())
-    with os.fdopen(msvcrt.open_osfhandle(handle, os.O_RDONLY), 'rb') as stream:
+    try:
+        fd = msvcrt.open_osfhandle(handle, os.O_RDONLY)
+    except OSError:
+        kernel.CloseHandle(handle)
+        raise
+    try:
+        stream = os.fdopen(fd, 'rb')
+    except OSError:
+        os.close(fd)
+        raise
+    with stream:
         yield stream
 
 
 def setup_arguments(scope: str, log: Path) -> list[str]:
-    return ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
-            '/CURRENTUSER' if scope == 'user' else '/ALLUSERS', '/RELAUNCH=1', f'/LOG={log}']
+    args = ['/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
+            '/CURRENTUSER' if scope == 'user' else '/ALLUSERS', '/RELAUNCH=1']
+    # Never instruct an elevated /ALLUSERS installer to write logs into a user-writable folder.
+    if scope == 'user' and log is not None:
+        args.append(f'/LOG={log}')
+    return args
 
 
 def clean_environment() -> dict:
@@ -206,10 +223,27 @@ def start_setup(path: Path, manifest: dict, scope: str, log: Path) -> None:
         with _locked(path) as stream:  # nobody can swap the file between this check and the start
             if hashlib.file_digest(stream, 'sha256').hexdigest() != manifest['sha256'].lower():
                 raise UpdateError('untrusted', 'the file changed after the download')
+            previous_dll_dir = None
+            kernel = None
             if getattr(sys, 'frozen', False):
-                ct.windll.kernel32.SetDllDirectoryW(None)  # PyInstaller's setting would be inherited
-            subprocess.Popen([str(path), *setup_arguments(scope, log)],
-                             cwd=str(path.parent), env=clean_environment(), close_fds=True)
+                kernel = ct.WinDLL('kernel32', use_last_error=True)
+                kernel.GetDllDirectoryW.argtypes = (wt.DWORD, wt.LPWSTR)
+                kernel.GetDllDirectoryW.restype = wt.DWORD
+                kernel.SetDllDirectoryW.argtypes = (wt.LPCWSTR,)
+                kernel.SetDllDirectoryW.restype = wt.BOOL
+                needed = kernel.GetDllDirectoryW(0, None)
+                if needed:
+                    buf = ct.create_unicode_buffer(needed)
+                    if kernel.GetDllDirectoryW(needed, buf):
+                        previous_dll_dir = buf.value
+                kernel.SetDllDirectoryW(None)  # PyInstaller's setting would be inherited
+            try:
+                subprocess.Popen([str(path), *setup_arguments(scope, log)],
+                                 cwd=str(path.parent), env=clean_environment(), close_fds=True)
+            except OSError:
+                if kernel is not None and previous_dll_dir is not None:
+                    kernel.SetDllDirectoryW(previous_dll_dir)
+                raise
     except OSError as error:
         raise UpdateError('start', str(error)) from error
 

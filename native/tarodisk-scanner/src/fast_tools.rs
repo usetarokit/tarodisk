@@ -334,7 +334,8 @@ fn has_ext(names: &HashSet<String>, suffixes: &[&str]) -> bool {
 
 #[inline]
 fn child_is_file(folder: &str, name: &str, marker: &str) -> bool {
-    Path::new(&join_win(folder, name)).join(marker).is_file()
+    let target = join_win(&join_win(folder, name), marker);
+    Path::new(&extended_win(&target)).is_file()
 }
 
 fn match_project_artifact(

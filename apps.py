@@ -142,18 +142,18 @@ def install_time(entry):
 
 
 def command_file(command):
-    """The program a command line starts: the quoted part, or everything up to the first '.exe'."""
-    command = (command or '').strip()
+    """The program a command line starts: the quoted part, or everything up to the first executable suffix."""
+    command = os.path.expandvars((command or '').strip())
     if command.startswith('"'):
         end = command.find('"', 1)
         return command[1:end] if end > 0 else command[1:]
-    match = re.match(r'(.+?\.exe)(?=\s|$|,)', command, re.IGNORECASE)
+    match = re.match(r'(.+?\.(?:exe|bat|cmd|msi|msc))(?=\s|$|,)', command, re.IGNORECASE)
     return match.group(1) if match else command.split(' ')[0] if command else ''
 
 
 def split_command(command):
     """(file, parameters) for ShellExecute."""
-    command = (command or '').strip()
+    command = os.path.expandvars((command or '').strip())
     file = command_file(command)
     if command.startswith('"'):
         rest = command[len(file) + 2:]
@@ -218,7 +218,7 @@ def acceptable(folder, blocked=None):
     if len(norm) <= 3:  # drive root
         return False
     exact, below = blocked or blocked_folders()
-    if norm in exact or any(inside(norm, root) for root in below):
+    if norm in exact or any(inside(root, norm) for root in exact) or any(inside(norm, root) for root in below):
         return False
     lowered = norm + '\\'
     return '\\package cache\\' not in lowered and '\\installer\\' not in lowered and '\\installshield installation information\\' not in lowered
@@ -257,11 +257,16 @@ class _KnownFolder:
             raw = uuid.UUID(text.strip('{}')).bytes_le
             buffer = ctypes.create_string_buffer(raw, 16)
             out = ctypes.c_wchar_p()
-            shell32 = ctypes.windll.shell32
+            shell32 = ctypes.WinDLL('shell32', use_last_error=True)
             shell32.SHGetKnownFolderPath.argtypes = [ctypes.c_void_p, wt.DWORD, wt.HANDLE, ctypes.POINTER(ctypes.c_wchar_p)]
+            shell32.SHGetKnownFolderPath.restype = ctypes.c_long
+            ole32 = ctypes.WinDLL('ole32', use_last_error=True)
+            ole32.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+            ole32.CoTaskMemFree.restype = None
             if shell32.SHGetKnownFolderPath(buffer, 0, None, ctypes.byref(out)) == 0:
                 path = out.value or ''
-            ctypes.windll.ole32.CoTaskMemFree(out)
+            if out.value is not None:
+                ole32.CoTaskMemFree(out)
         except (ValueError, OSError, AttributeError):
             path = ''
         self.cache[text] = path
@@ -682,6 +687,9 @@ class _ShellExecuteInfo(ctypes.Structure):
 ERROR_CANCELLED = 1223
 
 
+_BUILTIN_UNINSTALLERS = frozenset(('msiexec', 'msiexec.exe', 'rundll32', 'rundll32.exe', 'cmd', 'cmd.exe'))
+
+
 def launch(command, hwnd=None):
     """Start an uninstaller the way Explorer would, so it can ask for administrator rights itself.
 
@@ -691,13 +699,17 @@ def launch(command, hwnd=None):
     file, parameters = split_command(command)
     if not file:
         return 'missing'
-    if not os.path.isabs(file) and file.lower() in ('msiexec', 'msiexec.exe', 'rundll32', 'rundll32.exe'):
+    if file.startswith('\\\\'):
+        return 'missing'
+    if ':' in file and not (len(file) >= 3 and file[0].isalpha() and file[1] == ':' and file[2] in ('\\', '/')):
+        return 'missing'
+    if not os.path.isabs(file):
+        if file.lower() not in _BUILTIN_UNINSTALLERS:
+            return 'missing'
         sys_root = os.environ.get('SystemRoot') or os.environ.get('WINDIR') or r'C:\Windows'
         name = file if file.lower().endswith('.exe') else file + '.exe'
-        anchored = os.path.join(sys_root, 'System32', name)
-        if os.path.isfile(anchored):
-            file = anchored
-    if os.path.isabs(file) and not os.path.isfile(file):
+        file = os.path.join(sys_root, 'System32', name)
+    if not os.path.isfile(file):
         return 'missing'
     info = _ShellExecuteInfo()
     info.cbSize = ctypes.sizeof(info)
@@ -706,6 +718,7 @@ def launch(command, hwnd=None):
     info.lpVerb = 'open'
     info.lpFile = file
     info.lpParameters = parameters or None
+    info.lpDirectory = os.path.dirname(file) or None
     info.nShow = 1
     shell32 = ctypes.WinDLL('shell32', use_last_error=True)
     shell32.ShellExecuteExW.argtypes = [ctypes.POINTER(_ShellExecuteInfo)]

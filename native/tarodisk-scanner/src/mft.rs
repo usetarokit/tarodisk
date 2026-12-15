@@ -21,7 +21,7 @@ use crate::classifier::{
 use crate::config::{EngineStrings, ScanConfig};
 use crate::events::Emitter;
 use crate::model::{
-    age_sensitive_flag, filetime_to_ns, is_unsafe_attrs, join_win, mark_unsafe_name, to_wide_null, wide_to_string,
+    filetime_to_ns, is_unsafe_attrs, join_win, mark_unsafe_name, to_wide_null, wide_to_string,
     AgeSensitiveEntry, CachedDirEntry, FileRow, FolderNode, IssueRow, MftCacheData, StringPool,
     MAX_ISSUES,
 };
@@ -384,7 +384,10 @@ pub fn parse_data_runs_segment(
     }
     let mut lcn: i64 = 0;
     let mut covered: u64 = 0;
-    let expected_vcns = last - first + 1;
+    let expected_vcns = last
+        .checked_sub(first)
+        .and_then(|d| d.checked_add(1))
+        .ok_or_else(|| MftError::Unsupported(strings.ntfs_bad_data_layout.clone()))?;
     let mut extents = Vec::new();
     while cursor < attr.len() && attr[cursor] != 0 {
         let header = attr[cursor];
@@ -411,18 +414,29 @@ pub fn parse_data_runs_segment(
         };
         let mut delta_bytes = [sign; 8];
         delta_bytes[..delta].copy_from_slice(&attr[cursor..cursor + delta]);
-        lcn += i64::from_le_bytes(delta_bytes);
+        lcn = lcn
+            .checked_add(i64::from_le_bytes(delta_bytes))
+            .ok_or_else(|| MftError::Unsupported(strings.ntfs_data_oob.clone()))?;
         cursor += delta;
 
+        let next_covered = covered
+            .checked_add(count)
+            .ok_or_else(|| MftError::Unsupported(strings.ntfs_data_oob.clone()))?;
         if count == 0
             || lcn <= 0
             || (lcn as i128 + count as i128) > (clusters as i128)
-            || covered + count > expected_vcns
+            || next_covered > expected_vcns
         {
             return Err(MftError::Unsupported(strings.ntfs_data_oob.clone()));
         }
-        extents.push((lcn as u64 * cluster_size, count * cluster_size));
-        covered += count;
+        let byte_start = (lcn as u64)
+            .checked_mul(cluster_size)
+            .ok_or_else(|| MftError::Unsupported(strings.ntfs_data_oob.clone()))?;
+        let byte_len = count
+            .checked_mul(cluster_size)
+            .ok_or_else(|| MftError::Unsupported(strings.ntfs_data_oob.clone()))?;
+        extents.push((byte_start, byte_len));
+        covered = next_covered;
     }
     if cursor >= attr.len() || covered != expected_vcns {
         return Err(MftError::Unsupported(strings.ntfs_need_extents.clone()));
@@ -478,11 +492,22 @@ pub fn stitch_mft_run_segments(
         if first != expected_next {
             return Err(MftError::Unsupported(strings.ntfs_need_extents.clone()));
         }
-        total_clusters += last - first + 1;
-        expected_next = last + 1;
+        let seg_clusters = last
+            .checked_sub(first)
+            .and_then(|d| d.checked_add(1))
+            .ok_or_else(|| MftError::Unsupported(strings.ntfs_bad_data_layout.clone()))?;
+        total_clusters = total_clusters
+            .checked_add(seg_clusters)
+            .ok_or_else(|| MftError::Unsupported(strings.ntfs_bad_data_layout.clone()))?;
+        expected_next = last
+            .checked_add(1)
+            .ok_or_else(|| MftError::Unsupported(strings.ntfs_bad_data_layout.clone()))?;
         all_runs.extend(runs);
     }
-    if total_clusters * cluster_size < valid_length {
+    let total_bytes = total_clusters
+        .checked_mul(cluster_size)
+        .ok_or_else(|| MftError::Unsupported(strings.ntfs_bad_data_layout.clone()))?;
+    if total_bytes < valid_length {
         return Err(MftError::Unsupported(strings.ntfs_need_extents.clone()));
     }
     Ok(all_runs)
@@ -547,6 +572,14 @@ pub fn parse_mft_runs(
     stitch_mft_run_segments(segments, cluster_size, valid_length, strings)
 }
 
+#[inline]
+fn align_sector_read(raw_off: u64, take: usize, sector: u32) -> (u64, usize, usize) {
+    let sec = sector as u64;
+    let aligned_off = raw_off - (raw_off % sec);
+    let delta = (raw_off - aligned_off) as usize;
+    (aligned_off, delta, delta + take)
+}
+
 fn resolve_mft_runs(
     handle: HANDLE,
     sector: u32,
@@ -582,16 +615,17 @@ fn resolve_mft_runs(
                 if pos < run_end && rem > 0 {
                     let into = pos - run_logical;
                     let take = (rem as u64).min(run_len - into) as usize;
+                    let (aligned_off, delta, read_len) = align_sector_read(phys_start + into, take, sector);
                     let slice = read_volume_at(
                         handle,
                         sector,
                         volume_bytes,
                         aligned,
-                        phys_start + into,
-                        take,
+                        aligned_off,
+                        read_len,
                         strings,
                     )?;
-                    raw_ext.extend_from_slice(slice);
+                    raw_ext.extend_from_slice(&slice[delta..delta + take]);
                     pos += take as u64;
                     rem -= take;
                 }
@@ -1078,8 +1112,9 @@ pub fn read_and_parse_mft(
         let mut start_num: u64 = 0;
         let mut last_progress = Instant::now();
 
+        let mut send_closed = false;
         let read_res: Result<(), MftError> = (|| {
-            for &(mut offset, extent_size) in &vol.runs {
+            'runs: for &(mut offset, extent_size) in &vol.runs {
                 let mut remaining = extent_size.min(vol.length - processed);
                 while remaining > 0 {
                     if cancel.load(Ordering::Relaxed) {
@@ -1117,7 +1152,8 @@ pub fn read_and_parse_mft(
                     if full > 0 {
                         let chunk_blocks = (full / block_bytes) as u32;
                         if tx.send((blk_idx, start_num, data)).is_err() {
-                            return Err(MftError::Cancelled);
+                            send_closed = true;
+                            break 'runs;
                         }
                         blk_idx += chunk_blocks;
                         start_num += (chunk_blocks as u64) * (RECORDS_PER_BLOCK as u64);
@@ -1141,10 +1177,13 @@ pub fn read_and_parse_mft(
             if cancel.load(Ordering::Relaxed) {
                 return Err(MftError::Cancelled);
             }
+            if send_closed {
+                return Ok(());
+            }
             if !tail.is_empty() && tail.len() % record_size == 0 {
                 let tail_recs = (tail.len() / record_size) as u64;
                 if tx.send((blk_idx, start_num, std::mem::take(&mut tail))).is_err() {
-                    return Err(MftError::Cancelled);
+                    return Ok(());
                 }
                 start_num += tail_recs;
             }
@@ -1157,10 +1196,9 @@ pub fn read_and_parse_mft(
 
         drop(tx);
         let col_res = collector.join().unwrap();
-        match (read_res, col_res) {
-            (Err(e), _) => Err(e),
-            (Ok(()), Err(e)) => Err(e),
-            (Ok(()), Ok((mut blocks, hits, misses))) => {
+        match combine_reader_collector(read_res, col_res) {
+            Err(e) => Err(e),
+            Ok((mut blocks, hits, misses)) => {
                 blocks.sort_unstable_by_key(|b| b.0);
                 let mut block_digests = Vec::with_capacity(blocks.len());
                 let mut parsed_blocks = Vec::new();
@@ -1282,23 +1320,19 @@ fn collect_dir_children<'a>(
     }
 
     name_map.clear();
-    let mut conflict_idx_for: HashMap<&'a str, usize> = HashMap::new();
-    for (pos, &entry_idx) in idx_scratch.iter().enumerate() {
+    for &entry_idx in idx_scratch.iter() {
         let e = &arena.entries[entry_idx as usize];
-        if let Some(&first_pos) = name_map.get(e.name.as_str()) {
-            skip_flags[pos] = true;
-            if !skip_flags[first_pos] {
-                skip_flags[first_pos] = true;
-                let first_e = &arena.entries[idx_scratch[first_pos] as usize];
-                let out_pos = first_pos;
-                out[out_pos] = DirChild::Conflict {
-                    name: first_e.name.as_str(),
-                    refs: vec![first_e.reference, e.reference],
-                    blocks: vec![first_e.block, e.block],
-                };
-                conflict_idx_for.insert(first_e.name.as_str(), out_pos);
-            } else if let Some(&out_pos) = conflict_idx_for.get(e.name.as_str()) {
-                if let DirChild::Conflict { refs, blocks, .. } = &mut out[out_pos] {
+        if let Some(&out_pos) = name_map.get(e.name.as_str()) {
+            match &mut out[out_pos] {
+                DirChild::Single(first_idx) => {
+                    let first_e = &arena.entries[*first_idx as usize];
+                    out[out_pos] = DirChild::Conflict {
+                        name: first_e.name.as_str(),
+                        refs: vec![first_e.reference, e.reference],
+                        blocks: vec![first_e.block, e.block],
+                    };
+                }
+                DirChild::Conflict { refs, blocks, .. } => {
                     if !refs.contains(&e.reference) {
                         refs.push(e.reference);
                     }
@@ -1748,7 +1782,7 @@ fn process_subtree(
             });
         } else {
             let ext = split_ext(&lower_name);
-            let (kind, what, advice, reason, _) = classifier.judge(
+            let (kind, what, advice, reason, age_flags) = classifier.judge(
                 &entry.name,
                 &lower_name,
                 ext,
@@ -1756,14 +1790,11 @@ fn process_subtree(
                 e_mtime,
                 &stack[last_i].info,
             );
-            let (is_age, is_old_tmp, is_dl) =
-                age_sensitive_flag(classifier, &stack[last_i].info, &lower_name, ext);
-            if is_age {
+            if age_flags.is_any() {
                 age_sensitive.push(AgeSensitiveEntry {
-                    path: child_path,
                     block: entry.block,
-                    is_old_tmp,
-                    is_downloads: is_dl,
+                    is_old_tmp: age_flags.is_old_tmp,
+                    is_downloads: age_flags.is_downloads,
                     mtime_ns: e_mtime,
                 });
             }
@@ -2167,16 +2198,13 @@ pub fn build_full_mft_inventory(
                     d1_candidates.push((entry_idx, lower_name, child_roots));
                 } else {
                     let ext = split_ext(&lower_name);
-                    let (kind, what, advice, reason, _) =
+                    let (kind, what, advice, reason, age_flags) =
                         classifier.judge(&entry.name, &lower_name, ext, e_size, e_mtime, &r_info);
-                    let (is_age, is_old_tmp, is_dl) =
-                        age_sensitive_flag(classifier, &r_info, &lower_name, ext);
-                    if is_age {
+                    if age_flags.is_any() {
                         age_sensitive.push(AgeSensitiveEntry {
-                            path: child_path,
                             block: entry.block,
-                            is_old_tmp,
-                            is_downloads: is_dl,
+                            is_old_tmp: age_flags.is_old_tmp,
+                            is_downloads: age_flags.is_downloads,
                             mtime_ns: e_mtime,
                         });
                     }
@@ -2412,7 +2440,7 @@ pub fn build_full_mft_inventory(
                         });
                     } else {
                         let ext = split_ext(&lower_name);
-                        let (kind, what, advice, reason, _) = classifier.judge(
+                        let (kind, what, advice, reason, age_flags) = classifier.judge(
                             &entry.name,
                             &lower_name,
                             ext,
@@ -2420,14 +2448,11 @@ pub fn build_full_mft_inventory(
                             e_mtime,
                             &d1_info,
                         );
-                        let (is_age, is_old_tmp, is_dl) =
-                            age_sensitive_flag(classifier, &d1_info, &lower_name, ext);
-                        if is_age {
+                        if age_flags.is_any() {
                             age_sensitive.push(AgeSensitiveEntry {
-                                path: child_path,
                                 block: entry.block,
-                                is_old_tmp,
-                                is_downloads: is_dl,
+                                is_old_tmp: age_flags.is_old_tmp,
+                                is_downloads: age_flags.is_downloads,
                                 mtime_ns: e_mtime,
                             });
                         }
@@ -2591,5 +2616,142 @@ fn resolve_conflict_outcome(
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => ("missing", None),
         Err(_) => ("unavailable", None),
+    }
+}
+
+fn combine_reader_collector<T>(
+    read_res: Result<(), MftError>,
+    col_res: Result<T, MftError>,
+) -> Result<T, MftError> {
+    match (read_res, col_res) {
+        (Err(MftError::Cancelled), _) => Err(MftError::Cancelled),
+        (_, Err(e)) => Err(e),
+        (Err(e), Ok(_)) => Err(e),
+        (Ok(()), Ok(v)) => Ok(v),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_combine_reader_collector_preserves_unsupported() {
+        let res: Result<(), MftError> = combine_reader_collector(
+            Ok(()),
+            Err(MftError::Unsupported("bad_usa".to_string())),
+        );
+        assert!(matches!(res, Err(MftError::Unsupported(s)) if s == "bad_usa"));
+
+        let res2: Result<(), MftError> = combine_reader_collector(
+            Err(MftError::Cancelled),
+            Err(MftError::Unsupported("bad_usa".to_string())),
+        );
+        assert!(matches!(res2, Err(MftError::Cancelled)));
+    }
+
+    #[test]
+    fn test_collect_dir_children_many_with_multiple_conflicts() {
+        let mut entries = Vec::new();
+        let mut next_sibling = Vec::new();
+        let mut first_child: HashMap<u64, u32> = HashMap::new();
+        let parent_ref = 5u64;
+
+        let names = [
+            ("a.txt", 100u64, 1i32),
+            ("dup1.txt", 101, 2),
+            ("b.txt", 102, 2),
+            ("dup1.txt", 103, 3), // 2nd dup1
+            ("c.txt", 104, 3),
+            ("dup2.txt", 105, 4),
+            ("d.txt", 106, 4),
+            ("e.txt", 107, 4),
+            ("dup2.txt", 108, 5), // 2nd dup2
+            ("f.txt", 109, 5),
+            ("g.txt", 110, 5),
+            ("dup1.txt", 111, 6), // 3rd dup1
+            ("h.txt", 112, 6),
+            ("i.txt", 113, 6),
+            ("dup2.txt", 114, 7), // 3rd dup2
+            ("j.txt", 115, 7),
+        ];
+
+        for (name, reference, block) in names {
+            let idx = entries.len() as u32;
+            entries.push(ChildEntry {
+                name: name.to_string(),
+                reference,
+                is_dir: false,
+                size: 10,
+                mtime: 0,
+                ctime: 0,
+                attrs: 0x20,
+                reparse_tag: 0,
+                block,
+            });
+            let prev = first_child.insert(parent_ref, idx).unwrap_or(NONE_IDX);
+            next_sibling.push(prev);
+        }
+
+        let arena = ArenaRef {
+            entries: &entries,
+            next_sibling: &next_sibling,
+            first_child: &first_child,
+        };
+        let mut idx_scratch = Vec::new();
+        let mut skip_flags = Vec::new();
+        let mut name_map = HashMap::new();
+        let mut out = Vec::new();
+        collect_dir_children(
+            parent_ref,
+            &arena,
+            &mut idx_scratch,
+            &mut skip_flags,
+            &mut name_map,
+            &mut out,
+        );
+
+        let mut single_names: Vec<&str> = Vec::new();
+        let mut conflicts: HashMap<&str, (Vec<u64>, Vec<i32>)> = HashMap::new();
+        for ch in out {
+            match ch {
+                DirChild::Single(idx) => single_names.push(arena.entries[idx as usize].name.as_str()),
+                DirChild::Conflict { name, refs, blocks } => {
+                    conflicts.insert(name, (refs, blocks));
+                }
+            }
+        }
+        assert_eq!(
+            single_names,
+            vec!["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt", "i.txt", "j.txt"]
+        );
+        assert_eq!(conflicts.len(), 2);
+        assert_eq!(conflicts["dup1.txt"].0, vec![101, 103, 111]);
+        assert_eq!(conflicts["dup1.txt"].1, vec![2, 3, 6]);
+        assert_eq!(conflicts["dup2.txt"].0, vec![105, 108, 114]);
+        assert_eq!(conflicts["dup2.txt"].1, vec![4, 5, 7]);
+    }
+
+    #[test]
+    fn test_align_sector_read_4kn() {
+        // Record 1 (offset 1024, size 1024) inside a 4096-byte sector
+        assert_eq!(align_sector_read(1024, 1024, 4096), (0, 1024, 2048));
+        // Already aligned
+        assert_eq!(align_sector_read(4096, 1024, 4096), (4096, 0, 1024));
+    }
+
+    #[test]
+    fn test_runlist_overflow_rejected() {
+        let mut strings = EngineStrings::default();
+        strings.ntfs_bad_data_layout = "bad_layout".to_string();
+        strings.ntfs_data_oob = "oob".to_string();
+        strings.ntfs_need_extents = "need_ext".to_string();
+        assert!(stitch_mft_run_segments(
+            vec![(0, u64::MAX, vec![])],
+            4096,
+            100,
+            &strings,
+        )
+        .is_err());
     }
 }

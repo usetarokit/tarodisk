@@ -19,7 +19,7 @@ use crate::mft::{
     coalesce_block_runs, max_blocks_per_read, MftError, ParsedRecord, VolumeMftHandle, RECORDS_PER_BLOCK, REF_MASK, ROOT_RECORD,
 };
 use crate::model::{
-    age_sensitive_flag, is_unsafe_attrs, join_win, mark_unsafe_name, AgeSensitiveEntry, CachedDirEntry, FileRow,
+    is_unsafe_attrs, join_win, mark_unsafe_name, AgeSensitiveEntry, CachedDirEntry, FileRow,
     FolderNode, IssueRow, MftCacheData, StringPool, DAY_NS, MAX_ISSUES,
 };
 use crate::win_walk::{format_link_reason, live_check_reparse_or_recall};
@@ -191,10 +191,10 @@ fn try_incremental_inner(
             forced_blocks.insert(*b as u32);
         }
     }
-    let old_cut7 = meta.scan_now_ns - 7 * DAY_NS;
-    let new_cut7 = config.now_ns - 7 * DAY_NS;
-    let old_cut30 = meta.scan_now_ns - 30 * DAY_NS;
-    let new_cut30 = config.now_ns - 30 * DAY_NS;
+    let old_cut7 = meta.scan_now_ns.saturating_sub(7 * DAY_NS);
+    let new_cut7 = config.now_ns.saturating_sub(7 * DAY_NS);
+    let old_cut30 = meta.scan_now_ns.saturating_sub(30 * DAY_NS);
+    let new_cut30 = config.now_ns.saturating_sub(30 * DAY_NS);
     for entry in &old_age_entries {
         if entry.block < 0 {
             continue;
@@ -203,8 +203,8 @@ fn try_incremental_inner(
         let flipped_tmp = entry.is_old_tmp && ((m <= old_cut7) != (m <= new_cut7));
         let prev_dl_old = entry.is_downloads && (m <= old_cut30);
         let new_dl_old = entry.is_downloads && (m <= new_cut30);
-        let prev_days = (meta.scan_now_ns - m) / DAY_NS;
-        let new_days = (config.now_ns - m) / DAY_NS;
+        let prev_days = ((meta.scan_now_ns as i128) - (m as i128)) / (DAY_NS as i128);
+        let new_days = ((config.now_ns as i128) - (m as i128)) / (DAY_NS as i128);
         if flipped_tmp
             || (prev_dl_old != new_dl_old)
             || (new_dl_old && prev_days != new_days)
@@ -292,7 +292,6 @@ fn try_incremental_inner(
                 age_sensitive: old_age_entries
                     .into_iter()
                     .map(|a| AgeSensitiveEntry {
-                        path: a.path,
                         block: a.block,
                         is_old_tmp: a.is_old_tmp,
                         is_downloads: a.is_downloads,
@@ -459,14 +458,16 @@ fn try_incremental_inner(
         }
     }
 
-    let mut new_dirs_parsed: HashMap<u64, (u64, String, bool, i64, i32)> = HashMap::new();
+    let mut live_dir_cache: HashMap<u64, Option<(u32, u32, bool, i64, u64)>> = HashMap::new();
+    let mut live_dir_blocks: HashSet<i32> = HashSet::new();
+
+    let mut new_dirs_parsed: HashMap<u64, (u64, String, u32, u32, i64, i32)> = HashMap::new();
     for rec in &merged.entries {
         if rec.directory && !rec.links.is_empty() {
             let (pref, ref name, _) = rec.links[0];
-            let unsafe_flag = is_unsafe_attrs(rec.attrs, rec.tag);
             new_dirs_parsed.insert(
                 rec.reference,
-                (pref, name.clone(), unsafe_flag, rec.mtime, rec.block),
+                (pref, name.clone(), rec.attrs, rec.tag, rec.mtime, rec.block),
             );
         }
     }
@@ -481,8 +482,30 @@ fn try_incremental_inner(
         if parsed_by_block.contains_key(&blk) {
             let changed_topo = match new_dirs_parsed.get(&r) {
                 None => true,
-                Some((pref, name, uns, _, _)) => {
-                    *pref != old_d.parent_ref || name != &old_d.name || *uns != old_d.flags_unsafe
+                Some((pref, name, attrs, tag, _, rec_blk)) => {
+                    if *pref != old_d.parent_ref || name != &old_d.name {
+                        true
+                    } else {
+                        let uns = if needs_live_dir_check(*attrs) && !old_d.path.is_empty() {
+                            live_dir_blocks.insert(*rec_blk);
+                            let live = live_dir_cache.entry(r).or_insert_with(|| {
+                                live_check_reparse_or_recall(&old_d.path)
+                                    .ok()
+                                    .map(|(la, lt, ld, _, lm, _, li)| (la, lt, ld, lm, li))
+                            });
+                            match *live {
+                                Some((lattrs, ltag, lis_dir, _, lino))
+                                    if lino == r && lis_dir =>
+                                {
+                                    is_unsafe_attrs(lattrs, ltag)
+                                }
+                                _ => true,
+                            }
+                        } else {
+                            is_unsafe_attrs(*attrs, *tag)
+                        };
+                        uns != old_d.flags_unsafe
+                    }
                 }
             };
             if changed_topo && affected_refs.insert(r) {
@@ -510,24 +533,14 @@ fn try_incremental_inner(
             let mut stmt = match conn.prepare_cached(
                 "SELECT DISTINCT r.block FROM folders_raw d \
                  JOIN files_raw r ON r.folder_id = d.id \
-                 WHERE (d.path = ?1 OR (d.path >= ?2 AND d.path < ?3)) AND r.block >= 0",
+                 WHERE d.path = ?1 AND r.block >= 0",
             ) {
                 Ok(s) => s,
                 Err(_) => return Ok(None),
             };
             for &r in &affected_refs {
                 if let Some(d) = old_dirs_by_ref.get(&r) {
-                    let prefix = if d.path.ends_with('\\') {
-                        d.path.clone()
-                    } else {
-                        format!("{}\\", d.path)
-                    };
-                    let mut upper_chars: Vec<u16> = prefix.encode_utf16().collect();
-                    if let Some(last) = upper_chars.last_mut() {
-                        *last += 1;
-                    }
-                    let upper = String::from_utf16_lossy(&upper_chars);
-                    if let Ok(rows) = stmt.query_map(params![&d.path, prefix, upper], |row| row.get::<_, i32>(0)) {
+                    if let Ok(rows) = stmt.query_map(params![&d.path], |row| row.get::<_, i32>(0)) {
                         for b_res in rows {
                             if let Ok(b) = b_res {
                                 if b >= 0 && !parsed_by_block.contains_key(&(b as u32)) {
@@ -589,8 +602,8 @@ fn try_incremental_inner(
     }
 
     // Build complete updated directory table in RAM before checking cross-block file conflicts
-    let build_updated_dirs = |merged_entries: &[MergedParsedEntry],
-                              parsed_map: &HashMap<u32, Vec<ParsedRecord>>|
+    let mut build_updated_dirs = |merged_entries: &[MergedParsedEntry],
+                                  parsed_map: &HashMap<u32, Vec<ParsedRecord>>|
      -> HashMap<u64, CachedDirEntry> {
         let mut updated: HashMap<u64, CachedDirEntry> =
             HashMap::with_capacity(old_dirs_by_ref.len() + 64);
@@ -621,6 +634,7 @@ fn try_incremental_inner(
                 }
             }
         }
+        let mut pending_live: HashMap<u64, i32> = HashMap::new();
         for rec in merged_entries {
             if !rec.directory || rec.links.is_empty() {
                 continue;
@@ -630,6 +644,24 @@ fn try_incremental_inner(
                 continue;
             }
             let prev_dir = old_dirs_by_ref.get(&rec.reference);
+            let (flags_unsafe, mtime_ns) = if needs_live_dir_check(rec.attrs) {
+                live_dir_blocks.insert(rec.block);
+                if let Some(cached) = live_dir_cache.get(&rec.reference) {
+                    match *cached {
+                        Some((lattrs, ltag, lis_dir, lmtime, lino))
+                            if lino == rec.reference && lis_dir =>
+                        {
+                            (is_unsafe_attrs(lattrs, ltag), lmtime)
+                        }
+                        _ => (true, rec.mtime),
+                    }
+                } else {
+                    pending_live.insert(rec.reference, rec.block);
+                    (is_unsafe_attrs(rec.attrs, rec.tag), rec.mtime)
+                }
+            } else {
+                (is_unsafe_attrs(rec.attrs, rec.tag), rec.mtime)
+            };
             updated.insert(
                 rec.reference,
                 CachedDirEntry {
@@ -638,15 +670,30 @@ fn try_incremental_inner(
                     path: String::new(),
                     parent_path: None,
                     name: name.clone(),
-                    flags_unsafe: is_unsafe_attrs(rec.attrs, rec.tag),
-                    mtime_ns: rec.mtime,
+                    flags_unsafe,
+                    mtime_ns,
                     direct_size: prev_dir.map_or(0, |od| od.direct_size),
                     direct_count: prev_dir.map_or(0, |od| od.direct_count),
                     excluded_or_managed: false,
                 },
             );
         }
-        resolve_dir_paths_in_place(&mut updated, root_ref, root, exclusions, excluded_names);
+        resolve_dir_paths_with_live_check(
+            &mut updated,
+            root_ref,
+            root,
+            exclusions,
+            excluded_names,
+            &pending_live,
+            &mut |r, c_path| {
+                let live = live_dir_cache.entry(r).or_insert_with(|| {
+                    live_check_reparse_or_recall(c_path)
+                        .ok()
+                        .map(|(la, lt, ld, _, lm, _, li)| (la, lt, ld, lm, li))
+                });
+                *live
+            },
+        );
         updated
     };
 
@@ -825,7 +872,6 @@ fn try_incremental_inner(
         .into_iter()
         .filter(|a| !all_changed_blocks.contains(&a.block))
         .map(|a| AgeSensitiveEntry {
-            path: a.path,
             block: a.block,
             is_old_tmp: a.is_old_tmp,
             is_downloads: a.is_downloads,
@@ -854,6 +900,7 @@ fn try_incremental_inner(
         .into_iter()
         .filter(|b| !all_changed_blocks.contains(b))
         .collect();
+    new_conflict_blocks.extend(live_dir_blocks);
 
     let mut pool = StringPool::new();
     let mut inserted_direct_by_folder: HashMap<String, (i64, i64)> = HashMap::new();
@@ -975,7 +1022,7 @@ fn try_incremental_inner(
                 .entry(parent_dir.path.clone())
                 .or_insert_with(|| classifier.folder_from_scratch(&parent_dir.path));
             let ext = split_ext(&lower_name);
-            let (kind, what, advice, reason, _) = classifier.judge(
+            let (kind, what, advice, reason, age_flags) = classifier.judge(
                 &name,
                 &lower_name,
                 ext,
@@ -983,13 +1030,11 @@ fn try_incremental_inner(
                 entry_mtime,
                 info,
             );
-            let (is_age, is_old_tmp, is_dl) = age_sensitive_flag(classifier, info, &lower_name, ext);
-            if is_age {
+            if age_flags.is_any() {
                 new_age_entries.push(AgeSensitiveEntry {
-                    path: child_path.clone(),
                     block: rec.block,
-                    is_old_tmp,
-                    is_downloads: is_dl,
+                    is_old_tmp: age_flags.is_old_tmp,
+                    is_downloads: age_flags.is_downloads,
                     mtime_ns: entry_mtime,
                 });
             }
@@ -1098,7 +1143,11 @@ fn try_incremental_inner(
 
             // Build rolled-up FolderNodes for non-unsafe, non-excluded folders
             let mut updated_dirs = updated_dirs;
+            let before_prune = updated_dirs.len();
             updated_dirs.retain(|_, d| !emitted_conflicts.contains(&(d.parent_ref, d.name.clone())));
+            if updated_dirs.len() != before_prune {
+                prune_unreachable_dirs(&mut updated_dirs, root_ref);
+            }
             let mut visible_dirs: Vec<FolderNode> = updated_dirs
                 .values()
                 .filter(|d| !d.flags_unsafe && !d.excluded_or_managed)
@@ -1342,6 +1391,13 @@ fn try_incremental_inner(
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )
                 .map_err(|e| e.to_string())?;
+            let root_null_cnt: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM folders_raw WHERE parent_id IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| e.to_string())?;
             let neg_folders: i64 = tx
                 .query_row(
                     "SELECT count(*) FROM folders_raw WHERE size < 0 OR count < 0",
@@ -1349,10 +1405,10 @@ fn try_incremental_inner(
                     |r| r.get(0),
                 )
                 .map_err(|e| e.to_string())?;
-            if db_cnt != r_cnt || db_bytes != r_sz || neg_folders != 0 {
+            if root_null_cnt != 1 || db_cnt != r_cnt || db_bytes != r_sz || neg_folders != 0 {
                 return Err(format!(
-                    "invariant check failed: db=({},{}) root=({},{}) neg={}",
-                    db_cnt, db_bytes, r_cnt, r_sz, neg_folders
+                    "invariant check failed: roots={} db=({},{}) root=({},{}) neg={}",
+                    root_null_cnt, db_cnt, db_bytes, r_cnt, r_sz, neg_folders
                 ));
             }
             Ok((db_cnt, db_bytes))
@@ -1724,6 +1780,39 @@ fn has_newly_visible_moved_dir(
     })
 }
 
+#[inline]
+fn needs_live_dir_check(attrs: u32) -> bool {
+    (attrs & 0x40000) != 0 && (attrs & (0x1000 | 0x400000)) == 0
+}
+
+fn prune_unreachable_dirs(dirs: &mut HashMap<u64, CachedDirEntry>, root_ref: u64) {
+    if !dirs.contains_key(&root_ref) {
+        dirs.clear();
+        return;
+    }
+    let mut children: HashMap<u64, Vec<u64>> = HashMap::with_capacity(dirs.len() / 2);
+    for (&r, d) in dirs.iter() {
+        if r != root_ref {
+            children.entry(d.parent_ref).or_default().push(r);
+        }
+    }
+    let mut visited: HashSet<u64> = HashSet::with_capacity(dirs.len());
+    let mut stack = vec![root_ref];
+    visited.insert(root_ref);
+    while let Some(r) = stack.pop() {
+        if let Some(ch) = children.get(&r) {
+            for &c in ch {
+                if let Some(cd) = dirs.get(&c) {
+                    if visited.insert(c) && !cd.flags_unsafe && !cd.excluded_or_managed {
+                        stack.push(c);
+                    }
+                }
+            }
+        }
+    }
+    dirs.retain(|r, _| visited.contains(r));
+}
+
 fn resolve_dir_paths_in_place(
     dirs: &mut HashMap<u64, CachedDirEntry>,
     root_ref: u64,
@@ -1731,6 +1820,29 @@ fn resolve_dir_paths_in_place(
     exclusions: &HashSet<String>,
     excluded_names: &HashSet<String>,
 ) {
+    let empty = HashMap::new();
+    resolve_dir_paths_with_live_check(
+        dirs,
+        root_ref,
+        root_path,
+        exclusions,
+        excluded_names,
+        &empty,
+        &mut |_, _| None,
+    );
+}
+
+fn resolve_dir_paths_with_live_check<F>(
+    dirs: &mut HashMap<u64, CachedDirEntry>,
+    root_ref: u64,
+    root_path: &str,
+    exclusions: &HashSet<String>,
+    excluded_names: &HashSet<String>,
+    pending_live: &HashMap<u64, i32>,
+    live_lookup: &mut F,
+) where
+    F: FnMut(u64, &str) -> Option<(u32, u32, bool, i64, u64)>,
+{
     let mut children: HashMap<u64, Vec<u64>> = HashMap::with_capacity(dirs.len() / 2);
     for (&r, d) in dirs.iter_mut() {
         d.path.clear();
@@ -1754,6 +1866,19 @@ fn resolve_dir_paths_in_place(
                         None
                     } else {
                         let c_path = join_win(&p_path, &cd.name);
+                        if pending_live.contains_key(&c) {
+                            match live_lookup(c, &c_path) {
+                                Some((lattrs, ltag, lis_dir, lmtime, lino))
+                                    if lino == c && lis_dir =>
+                                {
+                                    cd.flags_unsafe = is_unsafe_attrs(lattrs, ltag);
+                                    cd.mtime_ns = lmtime;
+                                }
+                                _ => {
+                                    cd.flags_unsafe = true;
+                                }
+                            }
+                        }
                         let is_win_managed = cd.name.eq_ignore_ascii_case("$recycle.bin")
                             || cd.name.eq_ignore_ascii_case("system volume information");
                         let is_excl = !is_win_managed
@@ -1994,5 +2119,48 @@ mod tests {
         assert_eq!(coalesce_block_runs(&[u32::MAX - 1, u32::MAX], 8), vec![(u32::MAX - 1, 2)]);
         assert_eq!(max_blocks_per_read(32 * 1024), 128);
         assert_eq!(max_blocks_per_read(u64::MAX), 1);
+    }
+
+    #[test]
+    fn test_live_check_keeps_hydrated_cloud_dir_and_prunes_conflicts() {
+        let mut dirs = HashMap::new();
+        dirs.insert(5, vis_dir(5, 5, ""));
+        // Hydrated OneDrive folder: initially unsafe if only raw MFT attrs (0x40410, 0x9000_001A) are inspected
+        let mut onedrive = vis_dir(20, 5, "OneDrive");
+        onedrive.flags_unsafe = true;
+        dirs.insert(20, onedrive);
+        dirs.insert(21, vis_dir(21, 20, "Sub"));
+        // Conflicted dir + descendant
+        dirs.insert(30, vis_dir(30, 5, "ConflictDir"));
+        dirs.insert(31, vis_dir(31, 30, "ChildOfConflict"));
+
+        let pending = HashMap::from([(20u64, 1i32)]);
+        let empty = HashSet::new();
+        resolve_dir_paths_with_live_check(
+            &mut dirs,
+            5,
+            "C:\\",
+            &empty,
+            &empty,
+            &pending,
+            &mut |r, _| {
+                if r == 20 {
+                    // Live check clears 0x40000 -> 0x410 with CLOUD_TAG -> safe!
+                    Some((0x410, 0x9000_001A, true, 1000, 20))
+                } else {
+                    None
+                }
+            },
+        );
+        assert!(dirs.contains_key(&20));
+        assert!(!dirs[&20].flags_unsafe);
+        assert!(dirs.contains_key(&21));
+
+        // Removing ConflictDir (30) must prune ChildOfConflict (31)
+        dirs.remove(&30);
+        prune_unreachable_dirs(&mut dirs, 5);
+        assert!(!dirs.contains_key(&31));
+        assert!(dirs.contains_key(&20));
+        assert!(dirs.contains_key(&21));
     }
 }

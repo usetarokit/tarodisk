@@ -18,15 +18,26 @@ def fresh_audit(model_roots, workflow_roots, cancel, accepted_issues):
     if not model_roots or not workflow_roots:
         raise OSError(t('comfy.clean.err_scope'))
     for root in (*model_roots, *workflow_roots):
-        if not os.path.isdir(root):
-            # An unplugged drive or moved folder may hold the only workflow that uses a model.
-            raise OSError(t('comfy.clean.err_root', path=root))
+        try:
+            meta = engine.checked_stat(root, parents=True)
+            if not stat.S_ISDIR(meta.st_mode):
+                raise OSError(t('comfy.clean.err_root', path=root))
+            with os.scandir(root):
+                pass
+        except OSError as error:
+            # An unplugged drive, reparse link or moved folder may hold the only workflow that uses a model.
+            raise OSError(t('comfy.clean.err_root', path=root)) from error
     connection = sqlite3.connect(':memory:')
     try:
         _, _, _, issues, examples = comfy.audit(connection, model_roots, workflow_roots, cancel)
         if issues > accepted_issues:
             detail = '\n'.join(f'{path}: {error}' for path, error in examples[:5])
             raise OSError(t('comfy.clean.err_unreadable', count=issues, detail=detail))
+        # Also refuse if any root itself failed during audit.
+        norm_roots = {os.path.normcase(os.path.abspath(r)) for r in (*model_roots, *workflow_roots)}
+        for err_path, err_msg in examples:
+            if os.path.normcase(os.path.abspath(err_path)) in norm_roots:
+                raise OSError(t('comfy.clean.err_root', path=err_path))
         return {os.path.normcase(path): (status, size) for path, status, size in connection.execute(
             'SELECT path, status, size FROM models WHERE status <> ?', (comfy.STATUS_MISSING,))}
     finally:

@@ -9,6 +9,7 @@ an administrator copy started from a normal one must still come forward when cli
 """
 import ctypes as ct
 import hashlib
+import os
 import sys
 import threading
 import time
@@ -23,9 +24,10 @@ INFINITE = 0xFFFFFFFF
 EVENT_MODIFY_STATE = 0x0002
 SYNCHRONIZE = 0x00100000
 ASFW_ANY = 0xFFFFFFFF
-# Authenticated users and SYSTEM, with a medium integrity label so a normal process can signal
-# an elevated one. The objects live in this session's Local namespace only.
-_SDDL = 'D:(A;;GA;;;AU)(A;;GA;;;SY)S:(ML;;NW;;;ME)'
+# Authenticated users (only signal/wait, no WRITE_DAC/WRITE_OWNER/DELETE) and SYSTEM,
+# with a medium integrity label so a normal process can signal an elevated one.
+_MUTEX_SDDL = 'D:(A;;0x00100001;;;AU)(A;;GA;;;SY)S:(ML;;NW;;;ME)'
+_EVENT_SDDL = 'D:(A;;0x00100002;;;AU)(A;;GA;;;SY)S:(ML;;NW;;;ME)'
 
 
 class _SecurityAttributes(ct.Structure):
@@ -50,17 +52,19 @@ def _kernel32():
 
 
 def names(data_dir):
-    key = hashlib.sha256(str(data_dir).lower().encode('utf-8')).hexdigest()[:16]
+    normalized = os.path.normcase(os.path.abspath(str(data_dir)))
+    key = hashlib.sha256(normalized.encode('utf-8')).hexdigest()[:16]
     base = f'Local\\TaroKit.DiskInspector.{key}'
     return base + '.instance', base + '.show'
 
 
-def _security():
+def _security(sddl):
     advapi = ct.WinDLL('advapi32', use_last_error=True)
     convert = advapi.ConvertStringSecurityDescriptorToSecurityDescriptorW
     convert.argtypes = (wt.LPCWSTR, wt.DWORD, ct.POINTER(ct.c_void_p), ct.c_void_p)
+    convert.restype = wt.BOOL
     descriptor = ct.c_void_p()
-    if not convert(_SDDL, 1, ct.byref(descriptor), None):
+    if not convert(sddl, 1, ct.byref(descriptor), None):
         return None, None
     attributes = _SecurityAttributes(ct.sizeof(_SecurityAttributes), descriptor, False)
     return attributes, descriptor
@@ -104,12 +108,14 @@ def claim(data_dir, *, wait_seconds=0.0):
         return Instance(None, None, None)
     k = _kernel32()
     mutex_name, event_name = names(data_dir)
-    attributes, descriptor = _security()
-    pointer = ct.byref(attributes) if attributes is not None else None
+    mutex_attrs, mutex_desc = _security(_MUTEX_SDDL)
+    event_attrs, event_desc = _security(_EVENT_SDDL)
+    mutex_ptr = ct.byref(mutex_attrs) if mutex_attrs is not None else None
+    event_ptr = ct.byref(event_attrs) if event_attrs is not None else None
     try:
         deadline = time.monotonic() + wait_seconds
         while True:
-            mutex = k.CreateMutexW(pointer, True, mutex_name)
+            mutex = k.CreateMutexW(mutex_ptr, True, mutex_name)
             error = ct.get_last_error()
             if mutex and error != ERROR_ALREADY_EXISTS:
                 break
@@ -124,13 +130,14 @@ def claim(data_dir, *, wait_seconds=0.0):
             if time.monotonic() >= deadline:
                 return None
             time.sleep(0.2)  # access denied while waiting: poll until the old copy is gone
-        event = k.CreateEventW(pointer, False, False, event_name)
+        event = k.CreateEventW(event_ptr, False, False, event_name)
         if not event:
             return Instance(k, mutex, None)
         return Instance(k, mutex, event)
     finally:
-        if descriptor:
-            k.LocalFree(descriptor)
+        for desc in (mutex_desc, event_desc):
+            if desc:
+                k.LocalFree(desc)
 
 
 def show_existing(data_dir):

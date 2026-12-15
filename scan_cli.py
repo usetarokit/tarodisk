@@ -77,22 +77,26 @@ def main():
                 excludes.append(args.log.absolute())
             if args.db:
                 dest = args.db.absolute()
+                if args.prev and args.prev.resolve() == dest.resolve():
+                    raise OSError('--db and --prev must point to different files')
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                if dest.exists():
-                    dest.unlink()
-                Path(str(dest) + '.seal').unlink(missing_ok=True)
+                for target in (dest, Path(str(dest) + '.seal'), *(Path(f'{dest}{sfx}') for sfx in ('-wal', '-shm', '-journal'))):
+                    target.unlink(missing_ok=True)
                 if not is_drive_root:
                     excludes.append(dest)
                 preview_path = dest.with_name(dest.stem + '.preview.sqlite')
-                files, size, skipped, info = engine.scan_to_file(
-                    dest, roots, threading.Event(), progress, excludes, fast=not args.standard,
-                    stage=stage if stream else None, trace=emit if stream else None,
-                    cache_dir=i18n.DATA_DIR, previous_db=args.prev,
-                    preview_db=preview_path, on_preview=on_preview,
-                    phase=(lambda code: emit('phase', phase=code)) if stream else None,
-                    force_python=args.python,
-                )
-                preview_path.unlink(missing_ok=True)
+                try:
+                    files, size, skipped, info = engine.scan_to_file(
+                        dest, roots, threading.Event(), progress, excludes, fast=not args.standard,
+                        stage=stage if stream else None, trace=emit if stream else None,
+                        cache_dir=i18n.DATA_DIR, previous_db=args.prev,
+                        preview_db=preview_path, on_preview=on_preview,
+                        phase=(lambda code: emit('phase', phase=code)) if stream else None,
+                        force_python=args.python,
+                    )
+                finally:
+                    for p in (preview_path, *(Path(f'{preview_path}{sfx}') for sfx in ('-wal', '-shm', '-journal'))):
+                        p.unlink(missing_ok=True)
             else:
                 with tempfile.TemporaryDirectory(dir=i18n.DATA_DIR) as temp:
                     dest = Path(temp) / 'inventory.sqlite'

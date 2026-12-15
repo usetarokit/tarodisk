@@ -53,7 +53,7 @@ def build_config(
     previous_db=None,
     trace=False,
     conflict_trace=False,
-    schema_version=5,
+    schema_version=6,
     policy=None,
 ):
     """Build the JSON configuration consumed by tarodisk-scanner.exe."""
@@ -181,12 +181,29 @@ def run_native_scan(
                             if proc.stdin is not None and not proc.stdin.closed:
                                 proc.stdin.write('cancel\n')
                                 proc.stdin.flush()
-                        except OSError:
+                        except (OSError, ValueError):
                             pass
                         return
 
+            stderr_chunks = []
+
+            def drain_stderr():
+                if proc.stderr is None:
+                    return
+                try:
+                    while True:
+                        chunk = proc.stderr.read(4096)
+                        if not chunk:
+                            break
+                        if sum(len(c) for c in stderr_chunks) < 64 * 1024:
+                            stderr_chunks.append(chunk)
+                except (OSError, ValueError):
+                    pass
+
             watcher = threading.Thread(target=watch_cancel, daemon=True)
+            err_reader = threading.Thread(target=drain_stderr, daemon=True)
             watcher.start()
+            err_reader.start()
 
             complete_payload = None
             was_cancelled = False
@@ -237,10 +254,11 @@ def run_native_scan(
                 elif ev == 'error':
                     error_detail = obj.get('detail', 'Native scanner failed')
 
-            stderr_text = proc.stderr.read().strip() if proc.stderr is not None else ''
             rc = proc.wait()
             done_event.set()
+            err_reader.join(timeout=0.5)
             watcher.join(timeout=0.5)
+            stderr_text = ''.join(stderr_chunks).strip()
 
         if cancel.is_set() or was_cancelled or rc == 2:
             return 0, 0, 0, {'cancelled': True, 'methods': {}}
@@ -291,7 +309,7 @@ def _run_tool_jsonl(flag: str, payload: dict, cancel: threading.Event, on_event)
             [str(exe), flag, str(cfg_path), '--watch-stdin-eof'],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
             text=True,
             encoding='utf-8',
             creationflags=NO_WINDOW,
@@ -303,7 +321,7 @@ def _run_tool_jsonl(flag: str, payload: dict, cancel: threading.Event, on_event)
                             if proc.stdin is not None and not proc.stdin.closed:
                                 proc.stdin.write('cancel\n')
                                 proc.stdin.flush()
-                        except OSError:
+                        except (OSError, ValueError):
                             pass
                         return
 

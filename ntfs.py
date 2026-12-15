@@ -293,11 +293,11 @@ class ConflictedEntry:
         if self.trace:
             live_reference = None
             try:
-                parent = os.lstat(os.path.dirname(self.path))
+                parent = os.lstat(cleaners.extended(os.path.dirname(self.path)))
                 if parent.st_ino != self.parent_reference or cleaners.unsafe(parent):
                     outcome = 'parent_changed'
                 else:
-                    live_reference = os.lstat(self.path).st_ino
+                    live_reference = os.lstat(cleaners.extended(self.path)).st_ino
                     outcome = 'matched' if live_reference in self.references else 'replaced'
             except FileNotFoundError:
                 outcome = 'missing'
@@ -338,7 +338,7 @@ class AttributeCheckEntry:
     def stat(self, *, follow_symlinks=False):
         # 0x40000 on disk can denote extended attributes. Ask Windows for the
         # live flags before applying the recall/offline policy to this entry.
-        meta = os.lstat(self.path)
+        meta = os.lstat(cleaners.extended(self.path))
         if meta.st_ino != self.reference:
             raise OSError(t('engine.err.changed_since_scan'))
         if stat.S_ISDIR(meta.st_mode) and not cleaners.unsafe(meta):
@@ -539,7 +539,12 @@ def open_index(root, cancel, progress, *, trace=None, conflict_trace=None, cache
                 finally:
                     read_seconds += time.perf_counter() - before
 
-            index = build_index(root, (timed_read, *geometry), cancel, progress, trace, cache)
+            def forward_conflict(event, **fields):
+                trace(event, **fields)
+                if conflict_trace is not None and conflict_trace is not trace:
+                    conflict_trace(event, **fields)
+
+            index = build_index(root, (timed_read, *geometry), cancel, progress, forward_conflict, cache)
             return index
     finally:
         if cache is not None:

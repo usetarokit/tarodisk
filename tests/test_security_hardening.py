@@ -190,6 +190,14 @@ class CoreModuleCoverageTests(unittest.TestCase):
         self.assertEqual(report.suggest_max % (4 * memory.GIB), 0)
         self.assertGreaterEqual(len(report.reasons), 4)
 
+    def test_memory_pagefile_zero_length_and_spaced_paging_config(self):
+        import ctypes as ct
+        buf = ct.create_string_buffer(256)
+        self.assertEqual(memory._parse_page_files(buf, 0, 4096), [])
+        self.assertEqual(memory._parse_page_files(buf, 8, 4096), [])
+        self.assertTrue(memory._is_auto_paging([r'C:\Program Files\Page Folder\pagefile.sys 0 0']))
+        self.assertFalse(memory._is_auto_paging([r'C:\Program Files\Page Folder\pagefile.sys 4096 8192']))
+
 
 if __name__ == '__main__':
     unittest.main()

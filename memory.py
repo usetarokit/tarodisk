@@ -9,6 +9,7 @@ import ctypes as ct
 import winreg
 from ctypes import wintypes as wt
 from dataclasses import dataclass, field
+from functools import cache
 
 from i18n import t
 
@@ -55,25 +56,61 @@ class PerformanceInfo(ct.Structure):
                 ('ProcessCount', wt.DWORD), ('ThreadCount', wt.DWORD)]
 
 
-def page_files(page_size):
-    """Per-file size, current use and peak since boot (SystemPageFileInformation)."""
-    buffer = ct.create_string_buffer(64 * 1024)
-    length = wt.ULONG()
-    status = ct.windll.ntdll.NtQuerySystemInformation(18, buffer, len(buffer), ct.byref(length))
-    if status != 0:
-        return []
-    result, offset = [], 0
+@cache
+def _api():
+    kernel = ct.WinDLL('kernel32', use_last_error=True)
+    kernel.OpenProcess.argtypes = (wt.DWORD, wt.BOOL, wt.DWORD)
+    kernel.OpenProcess.restype = wt.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes = (wt.HANDLE, wt.DWORD, wt.LPWSTR, ct.POINTER(wt.DWORD))
+    kernel.QueryFullProcessImageNameW.restype = wt.BOOL
+    kernel.CloseHandle.argtypes = (wt.HANDLE,)
+    kernel.CloseHandle.restype = wt.BOOL
+    kernel.GetTickCount64.argtypes = ()
+    kernel.GetTickCount64.restype = ct.c_ulonglong
+
+    psapi = ct.WinDLL('psapi', use_last_error=True)
+    psapi.EnumProcesses.argtypes = (ct.POINTER(wt.DWORD), wt.DWORD, ct.POINTER(wt.DWORD))
+    psapi.EnumProcesses.restype = wt.BOOL
+    psapi.GetProcessMemoryInfo.argtypes = (wt.HANDLE, ct.c_void_p, wt.DWORD)
+    psapi.GetProcessMemoryInfo.restype = wt.BOOL
+    psapi.GetPerformanceInfo.argtypes = (ct.c_void_p, wt.DWORD)
+    psapi.GetPerformanceInfo.restype = wt.BOOL
+
+    ntdll = ct.WinDLL('ntdll', use_last_error=True)
+    ntdll.NtQuerySystemInformation.argtypes = (wt.ULONG, ct.c_void_p, wt.ULONG, ct.POINTER(wt.ULONG))
+    ntdll.NtQuerySystemInformation.restype = ct.c_long
+    return kernel, psapi, ntdll
+
+
+def _parse_page_files(buffer, length_bytes, page_size):
     pointer_size = ct.sizeof(ct.c_void_p)
     name_offset = 16  # NextEntryOffset, TotalSize, TotalInUse, PeakUsage (4 ULONGs)
-    while True:
+    min_entry = name_offset + 2 * pointer_size
+    limit = min(int(length_bytes), len(buffer))
+    if limit < min_entry:
+        return []
+    result, offset = [], 0
+    while offset + min_entry <= limit:
         next_entry, total, in_use, peak = (ct.c_ulong.from_buffer(buffer, offset + i * 4).value for i in range(4))
         name_length = ct.c_ushort.from_buffer(buffer, offset + name_offset).value
         address = ct.c_void_p.from_buffer(buffer, offset + name_offset + pointer_size).value
         name = ct.wstring_at(address, name_length // 2) if address and name_length else ''
         result.append(PageFile(name.removeprefix('\\??\\'), total * page_size, in_use * page_size, peak * page_size))
-        if not next_entry:
+        if not next_entry or offset + next_entry > limit:
             return result
         offset += next_entry
+    return result
+
+
+def page_files(page_size):
+    """Per-file size, current use and peak since boot (SystemPageFileInformation)."""
+    _, _, ntdll = _api()
+    buffer = ct.create_string_buffer(64 * 1024)
+    length = wt.ULONG()
+    status = ntdll.NtQuerySystemInformation(18, buffer, len(buffer), ct.byref(length))
+    if status != 0:
+        return []
+    return _parse_page_files(buffer, length.value, page_size)
 
 
 class ProcessCounters(ct.Structure):
@@ -86,8 +123,7 @@ class ProcessCounters(ct.Structure):
 
 def top_processes(count=5):
     """Programs holding the most committed (private) memory, merged by name."""
-    kernel, psapi = ct.windll.kernel32, ct.windll.psapi
-    kernel.OpenProcess.restype = wt.HANDLE
+    kernel, psapi, _ = _api()
     ids = (wt.DWORD * 4096)()
     needed = wt.DWORD()
     if not psapi.EnumProcesses(ids, ct.sizeof(ids), ct.byref(needed)):
@@ -119,20 +155,24 @@ def registry(key, name, default=None):
         return default
 
 
+def _is_auto_paging(configured):
+    return any(line.startswith('?:') or line.rsplit(None, 2)[1:] == ['0', '0'] for line in configured)
+
+
 def read():
+    kernel, psapi, _ = _api()
     info = PerformanceInfo()
     info.cb = ct.sizeof(info)
-    if not ct.windll.psapi.GetPerformanceInfo(ct.byref(info), info.cb):
-        raise ct.WinError()
+    if not psapi.GetPerformanceInfo(ct.byref(info), info.cb):
+        raise ct.WinError(ct.get_last_error())
     page = info.PageSize
-    ct.windll.kernel32.GetTickCount64.restype = ct.c_ulonglong
     report = MemoryReport(info.PhysicalTotal * page, info.CommitTotal * page, info.CommitLimit * page,
-                          info.CommitPeak * page, ct.windll.kernel32.GetTickCount64() / 3_600_000)
+                          info.CommitPeak * page, kernel.GetTickCount64() / 3_600_000)
     report.files = page_files(page)
     configured = registry(MEMORY_KEY, 'PagingFiles', []) or []
     report.configured = [line for line in configured if line.strip()]
     # '?:\pagefile.sys' or '<path> 0 0' means Windows manages the size.
-    report.automatic = any(line.startswith('?:') or line.split()[1:] == ['0', '0'] for line in report.configured)
+    report.automatic = _is_auto_paging(report.configured)
     report.dump = registry(CRASH_KEY, 'CrashDumpEnabled', 7)
     suggest(report)
     return report

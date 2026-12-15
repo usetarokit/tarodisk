@@ -1197,13 +1197,14 @@ class ProjectArtifacts(Page):
             freed = 0
             cleanup.begin_space(item.path for _, item in chosen)
             save_cache('projects', {})
+            excluded = (str(self.app.index_directory),)
             for index, (iid, item) in enumerate(chosen):
                 if self.cancel.is_set():
                     break
                 cleanup.start(index)
                 self.events.put(('status', t('projects.deleting', current=index + 1, total=len(chosen), path=item.path)))
                 previous_errors = len(errors)
-                ok = projects.delete(item.path, errors)
+                ok = projects.delete(item.path, errors, excluded=excluded)
                 freed += item.size if ok else 0
                 if ok:
                     done.append((item.path, item.size))

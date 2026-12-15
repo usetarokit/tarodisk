@@ -410,7 +410,7 @@ _OLLAMA_TAG_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/@-]{0,255}')
 def _find_ollama():
     """Locate ollama.exe on PATH without consulting the current working directory."""
     entries = [entry for entry in os.environ.get('PATH', '').split(os.pathsep)
-               if entry and entry.strip() not in ('.', '.\\', './')]
+               if entry and os.path.isabs(entry)]
     for entry in entries:
         candidate = os.path.join(entry, 'ollama.exe')
         if os.path.isfile(candidate):
@@ -426,7 +426,7 @@ def _find_ollama():
 def remove_ollama(model):
     tag = model.extra.get('tag') if isinstance(model.extra, dict) else None
     if not isinstance(tag, str) or not _OLLAMA_TAG_RE.fullmatch(tag):
-        raise OSError(t('ai.err_ollama_code', code='invalid-tag'))
+        raise OSError(t('ai.err_no_ollama'))
     tool = _find_ollama()
     if not tool:
         raise OSError(t('ai.err_no_ollama'))

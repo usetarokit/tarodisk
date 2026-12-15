@@ -8,6 +8,7 @@ however much is cleaned. Display strings are not stored: only stable codes, path
 import json
 import os
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -97,20 +98,31 @@ def _write(directory, entries):
     return True
 
 
+_RECORD_LOCK = threading.Lock()
+
+
 def record(entry, directory=None):
     """Add one entry, dropping the oldest beyond MAX_ENTRIES. False when the file could not be written."""
-    entries = [entry, *load(directory)][:MAX_ENTRIES]
-    return _write(directory, entries)
+    with _RECORD_LOCK:
+        entries = [entry, *load(directory)][:MAX_ENTRIES]
+        return _write(directory, entries)
 
 
 def clear(directory=None):
-    try:
-        (Path(directory or DATA) / NAME).unlink(missing_ok=True)
-    except OSError:
-        return False
-    return True
+    with _RECORD_LOCK:
+        try:
+            (Path(directory or DATA) / NAME).unlink(missing_ok=True)
+        except OSError:
+            return False
+        return True
 
 
 def totals(entries):
     """Space freed by all cleanups and how many operations there were."""
-    return sum(int(entry.get('freed') or 0) for entry in entries), len(entries)
+    total = 0
+    for entry in entries:
+        try:
+            total += int(entry.get('freed') or 0)
+        except (TypeError, ValueError, AttributeError):
+            continue
+    return total, len(entries)

@@ -21,6 +21,7 @@ const metrics = computed(() => [
 const signed = (bytes:number) => bytes ? (bytes > 0 ? '+' : '−') + pretty(Math.abs(bytes)) : '0'
 const trend = computed(() => {
   const points = props.data.trend as number[][]
+  if (points.length < 2) return { points: [], line: '', ticks: [], change: 0 }
   const values = points.map(p=>p[1])
   const min = Math.min(...values)
   const max = Math.max(...values)

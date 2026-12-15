@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, CircleHelp, ExternalLink,
   FileText, FolderOpen, FolderPlus, Gamepad2, HardDrive, History, Info, LayoutGrid, Package,
@@ -207,8 +207,19 @@ async function askAiPreview(id: string) {
   showAskNotice(await act('management.askAiPreview', { mode: props.mode, value: id }))
 }
 
+onUnmounted(() => {
+  clearTimeout(askNoticeTimer)
+})
+
 function start() {
-  run(props.data.primaryAction, props.mode === 'projects' ? Number(days.value) : undefined)
+  if (props.mode === 'projects') {
+    const trimmed = days.value.trim()
+    const parsed = Number(trimmed)
+    if (!trimmed || !Number.isInteger(parsed) || parsed < 0) return
+    run(props.data.primaryAction, parsed)
+    return
+  }
+  run(props.data.primaryAction)
 }
 
 function pointStyle(point: Point) {
@@ -243,7 +254,7 @@ function rowStyle(row: ManagementData['rows'][number]) {
           </label>
           <form v-if="mode === 'apps'" class="manage-search" @submit.prevent="run('search', query)">
             <Search :size="16" aria-hidden="true" />
-            <input v-model="query" type="search" :placeholder="t('btn.search')" :aria-label="t('btn.search')" :disabled="unavailable" @search="run('search', query)" />
+            <input v-model="query" type="search" :placeholder="t('btn.search')" :aria-label="t('btn.search')" :disabled="unavailable" @search="!query && run('search', '')" />
             <button class="btn" :disabled="unavailable" type="submit">{{ t('btn.search') }}</button>
           </form>
           <label v-if="mode === 'ai'" class="manage-choice">

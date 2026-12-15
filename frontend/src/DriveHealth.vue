@@ -50,7 +50,7 @@ function rows(d:Disk) {
       <div class="health-body">
         <header class="row">
           <Activity/><h2>{{t('health.title')}} {{root}}</h2><div class="spacer"/>
-          <small v-if="sample.timestamp">{{new Date(sample.timestamp*1000).toLocaleTimeString(state.locale)}}</small>
+          <small v-if="sample.timestamp">{{new Date(sample.timestamp*1000).toLocaleTimeString(state?.locale)}}</small>
           <button class="btn" :disabled="sample.busy" @click="act('health')"><RefreshCw :class="{spin:sample.busy}"/>{{t('health.refresh')}}</button>
           <button class="iconbtn" :aria-label="t('btn.close')" @click="modal?.close()"><X/></button>
         </header>
@@ -67,7 +67,7 @@ function rows(d:Disk) {
           </dl>
           <p v-if="d.reason">{{t('health.'+d.reason)}}</p>
           <p v-if="d.life_reason && !d.reason">{{t('health.'+d.life_reason)}}</p>
-          <button v-if="d.reason==='permission' && !state.admin" class="btn" :disabled="state.busy" @click="act('admin')"><ShieldCheck/>{{t('admin.relaunch')}}</button>
+          <button v-if="d.reason==='permission' && !state?.admin" class="btn" :disabled="state?.busy" @click="act('admin')"><ShieldCheck/>{{t('admin.relaunch')}}</button>
         </article>
         <p v-if="disks.some(d=>d.used!=null)">{{t('health.estimate')}}</p>
         <p v-if="disks.some(d=>rows(d).some(([,value])=>value==='—'))">{{t('health.missing')}}</p>

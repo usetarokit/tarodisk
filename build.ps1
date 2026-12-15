@@ -90,6 +90,7 @@ Remove-Item -LiteralPath $hashList -Force -ErrorAction SilentlyContinue
 if ($LASTEXITCODE -ne 0) { throw 'PyInstaller build failed.' }
 
 $bundle = Join-Path $dist 'TaroKitDiskInspector'
+Copy-Item -LiteralPath (Join-Path $Workspace 'LICENSE') -Destination $bundle -Force
 $portable = Join-Path $release "TaroKit-DiskInspector-Portable-$version.zip"
 Compress-Archive -Path (Join-Path $bundle '*') -DestinationPath $portable -CompressionLevel Optimal -Force
 $artifacts = @($portable)

@@ -21,6 +21,19 @@ pub const AMBER: &str = "amber";
 pub const RED: &str = "red";
 pub const DAY_NS: f64 = 86_400_000_000_000.0;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct AgeFlags {
+    pub is_old_tmp: bool,
+    pub is_downloads: bool,
+}
+
+impl AgeFlags {
+    #[inline]
+    pub fn is_any(self) -> bool {
+        self.is_old_tmp || self.is_downloads
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdviceCode {
     Green,
@@ -644,7 +657,7 @@ impl Classifier {
         size: i64,
         mtime_ns: i64,
         info: &'a FolderInfo,
-    ) -> (&'static str, Cow<'a, str>, AdviceCode, Cow<'a, str>, bool) {
+    ) -> (&'static str, Cow<'a, str>, AdviceCode, Cow<'a, str>, AgeFlags) {
         let result = self.judge_rules(name, lower, ext, size, mtime_ns, info);
         if result.0 != "other" {
             return result;
@@ -674,16 +687,16 @@ impl Classifier {
         size: i64,
         mtime_ns: i64,
         info: &'a FolderInfo,
-    ) -> (&'static str, Cow<'a, str>, AdviceCode, Cow<'a, str>, bool) {
+    ) -> (&'static str, Cow<'a, str>, AdviceCode, Cow<'a, str>, AgeFlags) {
         let kind_code = ext_kind(ext);
-        let age = (self.now_ns - mtime_ns) as f64 / DAY_NS;
+        let age = ((self.now_ns as i128) - (mtime_ns as i128)) as f64 / DAY_NS;
 
         if info.depth <= 1 {
             if let Some(sys) = self.strings.system_files.get(lower) {
                 if lower == "memory.dmp" {
-                    return ("log", Cow::Borrowed(&sys.what), AdviceCode::Green, Cow::Borrowed(&sys.reason), false);
+                    return ("log", Cow::Borrowed(&sys.what), AdviceCode::Green, Cow::Borrowed(&sys.reason), AgeFlags::default());
                 }
-                return ("system", Cow::Borrowed(&sys.what), AdviceCode::Red, Cow::Borrowed(&sys.reason), false);
+                return ("system", Cow::Borrowed(&sys.what), AdviceCode::Red, Cow::Borrowed(&sys.reason), AgeFlags::default());
             }
         }
         if matches!(ext, ".vhdx" | ".vhd" | ".avhdx") && info.has_docker_part {
@@ -692,7 +705,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.docker_what),
                 AdviceCode::Red,
                 Cow::Borrowed(&self.strings.docker_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if matches!(ext, ".vhdx" | ".vhd") && lower == "ext4.vhdx" {
@@ -701,7 +714,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.wsl_what),
                 AdviceCode::Red,
                 Cow::Borrowed(&self.strings.wsl_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if kind_code == "vm" {
@@ -710,7 +723,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.vm_what),
                 AdviceCode::Red,
                 Cow::Borrowed(&self.strings.vm_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if ext == ".pst" || ext == ".ost" {
@@ -719,7 +732,7 @@ impl Classifier {
             } else {
                 (AdviceCode::Amber, Cow::Borrowed(self.strings.outlook_ost_reason.as_str()))
             };
-            return (kind_code, Cow::Borrowed(&self.strings.outlook_what), adv, reason, false);
+            return (kind_code, Cow::Borrowed(&self.strings.outlook_what), adv, reason, AgeFlags::default());
         }
         if let Some((is_dataset, ref repo)) = info.hf {
             let kind_lbl = if is_dataset {
@@ -739,7 +752,7 @@ impl Classifier {
                     .replace("{kind}", kind_lbl)
                     .replace("{repo}", repo),
             );
-            return ("model", what, AdviceCode::Amber, reason, false);
+            return ("model", what, AdviceCode::Amber, reason, AgeFlags::default());
         }
         if info.ollama {
             return (
@@ -747,7 +760,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.ollama_what),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.ollama_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if let Some(ref c) = info.roots.cache {
@@ -756,7 +769,7 @@ impl Classifier {
                 Cow::Borrowed(c.name.as_ref()),
                 c.advice,
                 Cow::Borrowed(c.reason.as_ref()),
-                false,
+                AgeFlags::default(),
             );
         }
         if info.comfy == Some(ComfyKind::Temp) {
@@ -765,7 +778,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.comfy_temp_what),
                 AdviceCode::Green,
                 Cow::Borrowed(&self.strings.comfy_temp_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if info.comfy == Some(ComfyKind::Output) {
@@ -774,7 +787,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.comfy_output_what),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.comfy_output_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if let Some(ref cat) = info.model_category {
@@ -784,7 +797,7 @@ impl Classifier {
                     Cow::Owned(self.strings.ai_model_cat_what_tpl.replace("{cat}", cat)),
                     AdviceCode::Amber,
                     Cow::Borrowed(&self.strings.ai_model_cat_reason),
-                    false,
+                    AgeFlags::default(),
                 );
             }
         }
@@ -794,7 +807,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.lmstudio_what),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.lmstudio_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if let Some(ref g) = info.game {
@@ -803,7 +816,7 @@ impl Classifier {
                 Cow::Borrowed(g.as_str()),
                 AdviceCode::Red,
                 Cow::Borrowed(&self.strings.game_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if info.has_pycache || ext == ".pyc" || ext == ".pyo" {
@@ -812,7 +825,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.pycache_what),
                 AdviceCode::Green,
                 Cow::Borrowed(&self.strings.pycache_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if let Some(ref dep) = info.dependency {
@@ -821,7 +834,7 @@ impl Classifier {
                 Cow::Owned(self.strings.dep_what_tpl.replace("{dep}", dep)),
                 AdviceCode::Red,
                 Cow::Borrowed(&self.strings.dep_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if let Some(ref red) = info.roots.red {
@@ -830,7 +843,7 @@ impl Classifier {
                 Cow::Borrowed(red.label.as_ref()),
                 AdviceCode::Red,
                 Cow::Borrowed(&self.strings.red_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if matches!(ext, ".dmp" | ".mdmp" | ".hdmp") {
@@ -839,7 +852,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.dmp_what),
                 AdviceCode::Green,
                 Cow::Borrowed(&self.strings.dmp_reason),
-                false,
+                AgeFlags::default(),
             );
         }
         if is_build_ext(ext)
@@ -854,17 +867,19 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.build_what),
                 AdviceCode::Green,
                 Cow::Borrowed(&self.strings.build_reason),
-                false,
+                AgeFlags::default(),
             );
         }
+        let mut age_flags = AgeFlags::default();
         if ext == ".tmp" || ext == ".temp" || lower.starts_with("~$") {
+            age_flags.is_old_tmp = true;
             if age > 7.0 {
                 return (
                     "cache",
                     Cow::Borrowed(&self.strings.tmp_what),
                     AdviceCode::Green,
                     Cow::Borrowed(&self.strings.tmp_reason),
-                    true,
+                    age_flags,
                 );
             }
         }
@@ -874,7 +889,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.log_what),
                 AdviceCode::Green,
                 Cow::Borrowed(&self.strings.log_reason),
-                false,
+                age_flags,
             );
         }
         if info.roots.appdata {
@@ -883,10 +898,11 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.appdata_what),
                 AdviceCode::Red,
                 Cow::Borrowed(&self.strings.appdata_reason),
-                false,
+                age_flags,
             );
         }
         if is_downloads_folder(info) && (kind_code == "installer" || kind_code == "archive") {
+            age_flags.is_downloads = true;
             if age > 30.0 {
                 let what = if kind_code == "installer" {
                     Cow::Borrowed(self.strings.dl_installer_old.as_str())
@@ -899,7 +915,7 @@ impl Classifier {
                     what,
                     AdviceCode::Green,
                     Cow::Owned(self.strings.dl_old_reason_tpl.replace("{days}", &days)),
-                    true,
+                    age_flags,
                 );
             }
             let what = if kind_code == "installer" {
@@ -912,7 +928,7 @@ impl Classifier {
                 what,
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.dl_new_reason),
-                true,
+                age_flags,
             );
         }
         if is_model_ext(ext) && size >= 100 * 1024 * 1024 {
@@ -921,7 +937,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.ai_model_what),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.ai_model_reason),
-                false,
+                age_flags,
             );
         }
         if ext == ".iso" || ext == ".img" || (kind_code == "installer" && ext != ".exe") {
@@ -930,7 +946,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.installer_what),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.installer_reason),
-                false,
+                age_flags,
             );
         }
         if kind_code == "backup" {
@@ -939,7 +955,7 @@ impl Classifier {
                 Cow::Borrowed(&self.strings.backup_what),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.backup_reason),
-                false,
+                age_flags,
             );
         }
         let cloud = if info.cloud {
@@ -953,7 +969,7 @@ impl Classifier {
                 Cow::Owned(self.strings.game_file_what_tpl.replace("{cloud}", cloud)),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.game_file_reason),
-                false,
+                age_flags,
             );
         }
         if matches!(kind_code, "video" | "photo" | "audio" | "doc") {
@@ -974,7 +990,7 @@ impl Classifier {
                 what,
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.media_reason),
-                false,
+                age_flags,
             );
         }
         if kind_code == "archive" {
@@ -983,7 +999,7 @@ impl Classifier {
                 Cow::Owned(self.strings.archive_what_tpl.replace("{cloud}", cloud)),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.archive_reason),
-                false,
+                age_flags,
             );
         }
         if kind_code == "db" {
@@ -992,7 +1008,7 @@ impl Classifier {
                 Cow::Owned(self.strings.db_what_tpl.replace("{cloud}", cloud)),
                 AdviceCode::Amber,
                 Cow::Borrowed(&self.strings.db_reason),
-                false,
+                age_flags,
             );
         }
         let _ = name;
@@ -1020,7 +1036,7 @@ impl Classifier {
             what,
             AdviceCode::Amber,
             Cow::Borrowed(&self.strings.fallback_reason),
-            false,
+            age_flags,
         )
     }
 }

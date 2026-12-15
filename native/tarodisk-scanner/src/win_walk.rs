@@ -61,6 +61,16 @@ struct VolumeDiskExtents {
     extents: [DiskExtent; 1],
 }
 
+struct FindGuard(HANDLE);
+
+impl Drop for FindGuard {
+    fn drop(&mut self) {
+        if self.0 != INVALID_HANDLE_VALUE && !self.0.is_null() {
+            unsafe { FindClose(self.0) };
+        }
+    }
+}
+
 fn query_seek_penalty(handle: HANDLE) -> Option<bool> {
     let query = StoragePropertyQuery {
         property_id: 7, // StorageDeviceSeekPenaltyProperty
@@ -544,6 +554,7 @@ pub fn walk_root(
                             }
                         }
                     } else {
+                        let _find_guard = FindGuard(find_handle);
                         loop {
                             if cancel.load(Ordering::Relaxed) {
                                 break;
@@ -660,7 +671,6 @@ pub fn walk_root(
                                 break;
                             }
                         }
-                        unsafe { FindClose(find_handle) };
                     }
 
                     let c = global_count.fetch_add(dir_count, Ordering::Relaxed) + dir_count;

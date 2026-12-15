@@ -238,6 +238,19 @@ def _collect_preview(roots, *, min_age_days=0, limit=80, max_entries=2500, timeo
     }
 
 
+_PREVIEW_TTL_SECONDS = 10.0
+
+
+def _cached_preview(page, cache_key, builder):
+    cached = getattr(page, '_web_preview_cache', None)
+    now = time.monotonic()
+    if cached is not None and cached[0] == cache_key and (now - cached[1]) < _PREVIEW_TTL_SECONDS:
+        return cached[2]
+    data = builder()
+    page._web_preview_cache = (cache_key, now, data)
+    return data
+
+
 def _preview_items(page, mode, focus):
     data = {'totalFiles': 0, 'totalSize': '0 B', 'truncated': False, 'items': []}
     if mode == 'quick':
@@ -245,11 +258,13 @@ def _preview_items(page, mode, focus):
         if target is not None and target.key != 'recyclebin':
             measured = page.measures.get(target.key)
             roots = list(measured.roots) if measured and measured.roots else [p for p, _ in cleaners.resolve(target)]
-            data = _collect_preview(roots, min_age_days=target.min_age_days)
+            cache_key = (mode, focus, tuple(roots), target.min_age_days)
+            data = _cached_preview(page, cache_key, lambda: _collect_preview(roots, min_age_days=target.min_age_days))
     elif mode == 'projects':
         item = page.found.get(focus)
         if item is not None:
-            data = _collect_preview([item.path])
+            cache_key = (mode, focus, (item.path,), None)
+            data = _cached_preview(page, cache_key, lambda: _collect_preview([item.path]))
     elif mode == 'ai':
         item = page.found.get(focus)
         if item is not None:
@@ -267,11 +282,13 @@ def _preview_items(page, mode, focus):
                     }],
                 }
             else:
-                data = _collect_preview([item.path])
+                cache_key = (mode, focus, (item.path,), None)
+                data = _cached_preview(page, cache_key, lambda: _collect_preview([item.path]))
     elif mode in ('apps', 'games'):
         item = page.found.get(focus)
         if item is not None and item.path:
-            data = _collect_preview([item.path])
+            cache_key = (mode, focus, (item.path,), None)
+            data = _cached_preview(page, cache_key, lambda: _collect_preview([item.path]))
     page._web_preview_paths = (focus, {entry['id']: entry['path'] for entry in data['items']})
     page._web_preview_sizes = (focus, {entry['id']: entry['size'] for entry in data['items']})
     return {'focus': focus, **data}
@@ -295,7 +312,7 @@ def _ask_ai_payload(page, mode, focus):
         if item is None:
             return None
         return (Path(item.path).name or item.path, item.path, devpages.pretty(item.size),
-                getattr(item, 'kind', '') or t('nav.projects'), '', detail_text)
+                getattr(item, 'label', '') or getattr(item, 'stack', '') or t('nav.projects'), '', detail_text)
     if mode == 'ai':
         item = page.found.get(focus)
         if item is None:

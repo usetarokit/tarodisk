@@ -4491,12 +4491,35 @@ class App:
                 del current[index]
 
         def discover(dialog, _value):
-            found_models, found_workflows = comfy.discover([path for path, fixed in self.drive_list if fixed])
-            for additions, current in ((found_models, paths(dialog, 'models')), (found_workflows, paths(dialog, 'workflows'))):
-                existing = {engine.normal(path) for path in current}
-                current.extend(path for path in additions if engine.normal(path) not in existing)
-            if not found_models and not found_workflows:
-                devpages.inform(self.root, t('dialog.not_found_title'), t('dialog.not_found_msg'))
+            if dialog.get('_discovering'):
+                return
+            dialog['_discovering'] = True
+            roots = [path for path, fixed in self.drive_list if fixed]
+
+            def work():
+                try:
+                    found_models, found_workflows = comfy.discover(roots)
+                except Exception:
+                    found_models, found_workflows = [], []
+
+                def finish():
+                    dialog['_discovering'] = False
+                    if self.closing:
+                        return
+                    for additions, current in ((found_models, paths(dialog, 'models')), (found_workflows, paths(dialog, 'workflows'))):
+                        if current is None:
+                            continue
+                        existing = {engine.normal(path) for path in current}
+                        current.extend(path for path in additions if engine.normal(path) not in existing)
+                    if not found_models and not found_workflows:
+                        devpages.inform(self.root, t('dialog.not_found_title'), t('dialog.not_found_msg'))
+
+                try:
+                    self.root.after(0, finish)
+                except tk.TclError:
+                    dialog['_discovering'] = False
+
+            threading.Thread(target=work, name='comfy-discover', daemon=True).start()
 
         def skipped(_dialog, _value):
             if self.model_summary and self.model_summary[4]:
@@ -4944,13 +4967,14 @@ def main():
         return  # the administrator copy waits for this one to exit and takes the lock
     start_page, start_scope = _parse_startup_args(sys.argv[1:])
     windows.enable_dpi_awareness()
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    errorlog.install(DATA_DIR, version=VERSION)
     if '--classic' not in sys.argv and i18n.resource_path('frontend', 'dist', 'index.html').is_file():
         import web_desktop
         try:
             web_desktop.run(start_page, start_scope, version=VERSION, instance=instance)
             return
         except (ImportError, OSError, RuntimeError):
-            errorlog.install(DATA_DIR, version=VERSION)
             errorlog.record(*sys.exc_info())
     root = tk.Tk()
     root.tk.call('tk', 'scaling', windows.system_dpi() / 72)

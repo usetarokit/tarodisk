@@ -11,6 +11,7 @@ break that seal. The sidecar records the database's size and modification time a
 they no longer match.
 """
 
+from contextlib import suppress
 import json
 import os
 import sqlite3
@@ -37,6 +38,7 @@ def build(database):
     stamp = _stamp(database)
     connection = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)
     try:
+        connection.execute('PRAGMA trusted_schema=OFF')
         table = 'files_raw' if connection.execute(
             "SELECT 1 FROM sqlite_master WHERE type='table' AND name='files_raw'").fetchone() else 'files'
         # Floor division, so files modified before 1970 land in the right (negative) day too.
@@ -57,7 +59,8 @@ def build(database):
         os.replace(pending, target)
     except OSError:
         if pending is not None:
-            pending.unlink(missing_ok=True)
+            with suppress(OSError):
+                pending.unlink(missing_ok=True)
     return rows
 
 

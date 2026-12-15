@@ -71,7 +71,8 @@ const minDwell = boot.fastSplash || reducedMotion ? 0 : 650
 let revealTimer: number | undefined
 const media = window.matchMedia('(prefers-color-scheme: dark)')
 const dark = ref(media.matches)
-media.addEventListener('change', e => dark.value = e.matches)
+const onMediaChange = (e: MediaQueryListEvent) => { dark.value = e.matches }
+media.addEventListener('change', onMediaChange)
 watchEffect(() => {
   document.documentElement.dataset.theme = appearance.value === 'system'
     ? dark.value ? 'dark' : 'light' : appearance.value
@@ -109,6 +110,7 @@ onMounted(() => {
 })
 onUnmounted(() => {
   window.removeEventListener('resize', syncWindowState)
+  media.removeEventListener('change', onMediaChange)
   if (revealTimer !== undefined) clearTimeout(revealTimer)
 })
 </script>
@@ -126,8 +128,8 @@ onUnmounted(() => {
     <template v-if="!maximized">
       <div v-for="edge in resizeEdges" :key="edge" class="resize-edge" :class="`edge-${edge}`" @mousedown.left.prevent="windowDrag(edge)"></div>
     </template>
-    <aside>
-      <div class="brand" @mousedown="startDrag"><img :src="logo" alt=""><strong>TaroDisk</strong></div>
+    <aside :inert="Boolean(state.dialog)">
+      <div class="brand" @mousedown="startDrag"><img :src="logo" alt=""><strong>{{ t('app.brand_name') }}</strong></div>
       <nav>
         <section v-for="group in groups" :key="group.key">
           <button v-if="!compact" class="group-toggle" :aria-expanded="!folded[group.key]" @click="folded[group.key]=!folded[group.key]">{{ t(group.key) }}<ChevronDown/></button>
@@ -143,7 +145,7 @@ onUnmounted(() => {
         </button>
       </footer>
     </aside>
-    <main>
+    <main :inert="Boolean(state.dialog)">
       <header class="top" @mousedown="startDrag">
         <button class="iconbtn" :aria-label="t(compact?'web.expand':'web.collapse')" :data-tip="t(compact?'web.expand':'web.collapse')" @click="compact=!compact"><PanelLeft/></button>
         <h1>{{title(active)}}</h1>

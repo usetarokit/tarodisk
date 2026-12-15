@@ -156,7 +156,29 @@ class SelfUpdateTests(unittest.TestCase):
         script = (Path(selfupdate.__file__).parent / 'installer.iss').read_text(encoding='utf-8')
         self.assertEqual(re.search(r'^AppId=\{(\{.+\})$', script, re.M)[1], selfupdate.APP_ID)
         self.assertIn('/RELAUNCH=1', selfupdate.setup_arguments('user', Path('x')))
+        self.assertIn('/LOG=x', selfupdate.setup_arguments('user', Path('x')))
+        self.assertFalse(any(arg.startswith('/LOG=') for arg in selfupdate.setup_arguments('machine', Path('x'))))
         self.assertIn('{param:RELAUNCH|0}', script)
+
+    def test_allowed_url_blocks_encoded_traversal_and_ports_and_https_downgrade(self):
+        import urllib.request
+        bad_urls = (
+            'https://github.com/usetarokit/tarodisk/%2e%2e/%2e%2e/attacker/evil',
+            'https://github.com/usetarokit/tarodisk/../../attacker/evil',
+            'https://github.com:8443/usetarokit/tarodisk/releases',
+            'http://tarokit.com/tarodisk',
+            'https://github.com/usetarokit/tarodisk%2f..%2fevil',
+        )
+        for bad in bad_urls:
+            self.assertEqual(updates._allowed_url(bad), 'https://tarokit.com/', bad)
+        self.assertEqual(updates._allowed_url('https://github.com/usetarokit/tarodisk/releases'),
+                         'https://github.com/usetarokit/tarodisk/releases')
+        self.assertEqual(updates.parse_version('0.3.+9'), ())
+
+        handler = updates._HttpsOnlyRedirectHandler()
+        req = urllib.request.Request('https://tarokit.com/tarodisk/release.json')
+        with self.assertRaises(ValueError):
+            handler.redirect_request(req, None, 302, 'Found', {}, 'http://tarokit.com/evil')
 
     def test_the_result_is_reported_once(self):
         stored = {}

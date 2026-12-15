@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
   ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronLeft, ChevronRight,
   Copy, Database, Download, File, Files, Folder, FolderOpen, HardDrive,
@@ -157,6 +157,12 @@ watch([mode, () => props.data?.page, () => props.data?.tableKey?.[0]], () => {
   if (tableScroll.value) tableScroll.value.scrollTop = 0
 })
 watch(() => props.data?.revision, () => { context.value = undefined })
+watch(active, row => {
+  if (!row?.workflows) references.value?.close()
+})
+onUnmounted(() => {
+  clearTimeout(askNoticeTimer)
+})
 watch(() => props.data?.focusedRow, id => {
   if (!id) return
   focusId.value = id
@@ -395,12 +401,12 @@ function rowStyle(row: Row) {
       </template>
       <template v-else-if="chartItems.length && ['stacked', 'gauge'].includes(chart.kind)">
         <div class="stack split-meter">
-          <component :is="item.id == null ? 'span' : 'button'" v-for="item in chartItems" :key="item.label"
+          <component :is="item.id == null ? 'span' : 'button'" v-for="(item, index) in chartItems" :key="item.id ?? `${item.label}-${index}`"
             class="segment" :style="{ '--segment': item.color, width: ratio((item.value ?? 0) / stackSize) }"
             :data-tip="item.tooltip || item.value_text || item.label" :data-heading="item.label" :data-color="item.color" :aria-label="item.label" @click="targetAction(item.id ?? undefined)"></component>
         </div>
         <ul class="legend">
-          <li v-for="item in chartItems" :key="item.label">
+          <li v-for="(item, index) in chartItems" :key="item.id ?? `${item.label}-${index}`">
             <component :is="item.id == null ? 'span' : 'button'" class="legend-label"
               :class="{ chosen: item.active }" :data-tip="item.tooltip || item.value_text || item.label" :data-heading="item.label" :data-color="item.color" @click="targetAction(item.id ?? undefined)">
               <i :style="{ background: item.color }"></i>{{ item.label }}
@@ -409,7 +415,7 @@ function rowStyle(row: Row) {
         </ul>
       </template>
       <div v-else-if="chartItems.length" class="bars chart-bars">
-        <component :is="item.id == null ? 'div' : 'button'" v-for="item in chartItems" :key="item.label"
+        <component :is="item.id == null ? 'div' : 'button'" v-for="(item, index) in chartItems" :key="item.id ?? `${item.label}-${index}`"
           class="chart-row" :data-tip="item.tooltip || item.value_text || item.label" :data-heading="item.label" :data-color="item.color" @click="targetAction(item.id ?? undefined)">
           <span class="bar-label">{{ item.label }}</span>
           <span class="bar-track" :class="{ diverging: chart.kind === 'diverging' }">
@@ -605,7 +611,7 @@ function rowStyle(row: Row) {
       </section>
     </section>
 
-    <dialog ref="references" class="panel references">
+    <dialog ref="references" class="panel references" @click.self="references?.close()">
       <header class="panel-title">
         <h2>{{ active?.display.name }}</h2>
         <button class="icon-action" :aria-label="t('btn.close')" @click="references?.close()"><X :size="18" /></button>

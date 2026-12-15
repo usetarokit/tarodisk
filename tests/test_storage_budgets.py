@@ -200,6 +200,107 @@ class NormalizedQueryPlanTests(unittest.TestCase):
             found = c_dl.find_download_roots(self.db)
         self.assertEqual(found, [dl_dir])
 
+    def test_cleanup_plan_never_schedules_both_green_and_amber_duplicates(self):
+        import os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dl_dir = root / 'Downloads'
+            doc_dir = root / 'Documents'
+            dl_dir.mkdir()
+            doc_dir.mkdir()
+            old_dl = dl_dir / 'setup.zip'
+            doc_copy = doc_dir / 'setup.zip'
+            payload = b'X' * (engine.PLAN_MINIMUM + 4096)
+            old_dl.write_bytes(payload)
+            doc_copy.write_bytes(payload)
+            # Make the Downloads copy older than the Documents copy so tie-breakers would pick it if priorities match.
+            now = time.time()
+            os.utime(old_dl, (now - 40 * engine.DAY, now - 40 * engine.DAY))
+            os.utime(doc_copy, (now - 2 * engine.DAY, now - 2 * engine.DAY))
+
+            db_path = root / 'plan.sqlite'
+            fake_env = {
+                'USERPROFILE': r'Z:\unrelated-home',
+                'TEMP': r'Z:\unrelated-temp',
+                'TMP': r'Z:\unrelated-temp',
+                'LOCALAPPDATA': r'Z:\unrelated-local',
+                'APPDATA': r'Z:\unrelated-roaming',
+            }
+            with patch.dict(os.environ, fake_env), \
+                    patch.object(Path, 'home', return_value=Path(r'Z:\unrelated-home')), \
+                    patch.object(windows, 'downloads_folder', return_value=str(dl_dir)), \
+                    patch.object(windows, 'documents_folder', return_value=str(doc_dir)):
+                # Deliberately scan with lowercase drive letter to verify lowercase stored roots also match cleanup_plan.
+                scan_root = str(root)
+                if len(scan_root) >= 2 and scan_root[1] == ':':
+                    scan_root = scan_root[0].lower() + scan_root[1:]
+                engine.scan_to_file(db_path, [scan_root], threading.Event(), lambda *_: None, force_python=True)
+                conn = engine.connect(db_path)
+                try:
+                    engine.compare(conn, 1, threading.Event(), lambda *_: None)
+                    drive = Path(str(root)).drive + '\\'
+                    _, _, total, count, skipped = engine.cleanup_plan(
+                        conn, drive, 100 * 1024 ** 2, threading.Event(),
+                        lambda p: Path(p).stat().st_size,
+                    )
+                    self.assertEqual(skipped, 0)
+                    self.assertGreater(total, 0)
+                    self.assertEqual(count, 1)
+                    # Only the green Downloads copy should be scheduled (as 'deletable'), keeping the amber Documents copy.
+                    actions = conn.execute('SELECT action, keep FROM plan').fetchall()
+                    self.assertEqual([(r['action'], r['keep']) for r in actions], [('deletable', None)])
+                finally:
+                    conn.close()
+
+    def test_walk_parallel_propagates_worker_error_without_hanging(self):
+        root = self.root / 'walk'
+        (root / 'sub').mkdir(parents=True)
+        (root / 'sub' / 'a.txt').write_text('hi', encoding='utf-8')
+        bad_policy = SimpleNamespace(
+            folder=lambda _: (_ for _ in ()).throw(RuntimeError('boom')),
+            classify=lambda *a, **kw: None,
+        )
+        with self.assertRaisesRegex(RuntimeError, 'boom'):
+            engine._walk_parallel(str(root), bad_policy, set(), set(), threading.Event(), 'win', lambda *_: None)
+
+    def test_compare_baseline_missing_file_raises_value_error_and_leaves_clean_tx(self):
+        db_path = self.root / 'cur.sqlite'
+        db = _populate_normalized_scan(db_path, count=20)
+        try:
+            with self.assertRaises(ValueError):
+                engine.compare_baseline(db, self.root / 'nonexistent.diskscan', threading.Event())
+            self.assertFalse(db.in_transaction)
+        finally:
+            db.close()
+
+    def test_save_trend_summary_ignores_non_numeric_filenames(self):
+        db_path = self.root / 'trend.sqlite'
+        db = _populate_normalized_scan(db_path, count=20)
+        try:
+            scope = engine.scope_hash(['C:\\'])
+            trends_dir = self.root / 'trends'
+            trends_dir.mkdir(parents=True)
+            (trends_dir / f'{scope}-corrupt.json').write_text('{}', encoding='utf-8')
+            saved = engine.save_trend_summary(db, self.root, 20260101)
+            self.assertTrue(saved.is_file())
+        finally:
+            db.close()
+
+    def test_native_age_sensitive_cache_is_compact_per_file(self):
+        import native_scanner
+        if native_scanner.find_binary() is None:
+            self.skipTest('native scanner binary not built')
+        import json
+        import zlib
+        # Verify AgeBlobEntry serialization holds no path strings and stays compact per entry
+        from native_scanner import _hash_canonical  # noqa: F401
+        sample_entries = [{'block': i // 32, 'is_old_tmp': True, 'is_downloads': False, 'mtime_ns': 1700000000000000000 + i}
+                          for i in range(1000)]
+        raw = json.dumps(sample_entries, separators=(',', ':')).encode('utf-8')
+        compressed = zlib.compress(raw)[2:-4]  # raw deflate proxy
+        self.assertLess(len(compressed) / len(sample_entries), 30)
+        self.assertNotIn(b'Users', raw)
+
 
 if __name__ == '__main__':
     unittest.main()

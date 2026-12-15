@@ -127,7 +127,6 @@ pub struct CacheMetaBlob {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AgeBlobEntry {
-    pub path: String,
     pub block: i32,
     pub is_old_tmp: bool,
     pub is_downloads: bool,
@@ -175,6 +174,10 @@ pub fn write_preview_db(
     schema_version: i32,
     now_ns: i64,
 ) -> Result<PreviewStats, String> {
+    let _ = fs::remove_file(preview_path);
+    for sfx in ["-wal", "-shm", "-journal"] {
+        let _ = fs::remove_file(format!("{}{}", preview_path, sfx));
+    }
     let conn = open_fast_build_db(preview_path, 32768).map_err(|e| e.to_string())?;
     conn.execute_batch(PREVIEW_TABLES_SQL)
         .map_err(|e| e.to_string())?;
@@ -576,7 +579,6 @@ pub fn write_mft_cache_blobs(
         .age_sensitive
         .iter()
         .map(|a| AgeBlobEntry {
-            path: a.path.clone(),
             block: a.block,
             is_old_tmp: a.is_old_tmp,
             is_downloads: a.is_downloads,
@@ -636,8 +638,13 @@ fn decompress_blob(compressed: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub fn seal_file(db_path: &str) -> Result<(), String> {
-    let file = File::open(db_path).map_err(|e| e.to_string())?;
-    let _ = file.sync_all();
+    // Windows FlushFileBuffers requires write access; sync via a read+write handle before hashing.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(db_path)
+        .map_err(|e| e.to_string())?;
+    file.sync_all().map_err(|e| e.to_string())?;
     let total_len = file.metadata().map_err(|e| e.to_string())?.len();
     let mut reader = BufReader::with_capacity(4 * 1024 * 1024, file);
     let mut hasher = blake3::Hasher::new();
@@ -722,4 +729,64 @@ pub fn verify_and_copy_sealed_db(prev_db: &str, dest_db: &str) -> Result<bool, S
         return Ok(false);
     }
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AgeSensitiveEntry;
+
+    #[test]
+    fn test_age_sensitive_blob_budget() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(TABLES_SQL).unwrap();
+
+        let entries: Vec<AgeSensitiveEntry> = (0..1000)
+            .map(|i| AgeSensitiveEntry {
+                block: i,
+                is_old_tmp: i % 2 == 0,
+                is_downloads: i % 2 == 1,
+                mtime_ns: 1_700_000_000_000_000_000 + (i as i64) * 1000,
+            })
+            .collect();
+
+        let cache = MftCacheData {
+            volume_serial: 1,
+            sector_size: 512,
+            record_size: 1024,
+            mft_start_lcn: 10,
+            mft_length: 1024,
+            block_digests: vec![],
+            mft_read_end_ns: 0,
+            dir_entries: vec![],
+            split_refs: vec![],
+            conflict_blocks: vec![],
+            age_sensitive: entries,
+            skipped_by_block: vec![],
+        };
+        let config = ScanConfig {
+            roots: vec!["C:\\".to_string()],
+            ..Default::default()
+        };
+        write_mft_cache_blobs(&conn, &cache, &config, &[], 0).unwrap();
+
+        let stored_len: usize = conn
+            .query_row(
+                "SELECT length(data) FROM scan_cache WHERE key = 'age_sensitive'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap() as usize;
+        assert!(
+            stored_len < 30 * 1000,
+            "age_sensitive blob exceeded 30 bytes/entry: {} bytes for 1000 entries",
+            stored_len
+        );
+
+        let raw = read_verified_blob(&conn, "age_sensitive").unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        assert!(!text.contains("\"path\""));
+        let decoded: Vec<AgeBlobEntry> = serde_json::from_str(&text).unwrap();
+        assert_eq!(decoded.len(), 1000);
+    }
 }

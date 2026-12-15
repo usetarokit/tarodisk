@@ -39,11 +39,18 @@ def scan_code_keys() -> dict[str, list[tuple[str, int]]]:
                     found.setdefault(node.args[0].value, []).append((path.name, node.lineno))
     frontend_src = ROOT / 'frontend' / 'src'
     if frontend_src.is_dir():
-        vue_re = re.compile(r"""\bt\(\s*['"]([\w.]+)['"]\s*[,)]""")
+        vue_re = re.compile(r"""\bt\(\s*['"]([\w.]+)['"]\s*[,)]""", re.DOTALL)
+        ternary_re = re.compile(
+            r"""\bt\(\s*[^()\n;]*?\?\s*['"]([\w.]+)['"]\s*:\s*['"]([\w.]+)['"]\s*[,)]""",
+            re.DOTALL,
+        )
         for path in sorted((*frontend_src.rglob('*.vue'), *frontend_src.rglob('*.ts'))):
-            for lineno, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
-                for match in vue_re.finditer(line):
-                    found.setdefault(match.group(1), []).append((f'frontend/src/{path.name}', lineno))
+            text = path.read_text(encoding='utf-8')
+            for pattern in (vue_re, ternary_re):
+                for match in pattern.finditer(text):
+                    lineno = text.count('\n', 0, match.start()) + 1
+                    for group in match.groups():
+                        found.setdefault(group, []).append((f'frontend/src/{path.name}', lineno))
     fast_tools = ROOT / 'native' / 'tarodisk-scanner' / 'src' / 'fast_tools.rs'
     if fast_tools.is_file():
         rust_re = re.compile(r'"(projects\.(?:label|rebuild)\.[\w.]+)"')

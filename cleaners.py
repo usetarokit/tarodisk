@@ -422,12 +422,22 @@ def walk_files(root, cancel):
             continue
 
 
+@cache
+def _shell_api():
+    shell32 = ct.WinDLL('shell32', use_last_error=True)
+    shell32.SHQueryRecycleBinW.argtypes = (wt.LPCWSTR, ct.c_void_p)
+    shell32.SHQueryRecycleBinW.restype = ct.c_long
+    shell32.SHEmptyRecycleBinW.argtypes = (wt.HWND, wt.LPCWSTR, wt.DWORD)
+    shell32.SHEmptyRecycleBinW.restype = ct.c_long
+    return shell32
+
+
 def recycle_bin_size():
     class Info(ct.Structure):
         _fields_ = [('cbSize', wt.DWORD), ('i64Size', ct.c_longlong), ('i64NumItems', ct.c_longlong)]
     info = Info()
     info.cbSize = ct.sizeof(Info)
-    if ct.windll.shell32.SHQueryRecycleBinW(None, ct.byref(info)) != 0:
+    if _shell_api().SHQueryRecycleBinW(None, ct.byref(info)) != 0:
         return 0, 0
     return info.i64Size, info.i64NumItems
 
@@ -589,8 +599,7 @@ class FileIDInfo(ct.Structure):
 
 
 def cleanup_identity(path, meta):
-    if (not meta.st_ino or stat.S_ISLNK(meta.st_mode) or
-            getattr(meta, 'st_file_attributes', 0) & (REPARSE | OFFLINE)):
+    if not meta.st_ino or stat.S_ISLNK(meta.st_mode) or unsafe(meta):
         raise OSError(t('engine.err.skip_item', path=path))
     identity = (meta.st_dev, meta.st_ino, getattr(meta, 'st_birthtime_ns', meta.st_ctime_ns),
                 stat.S_IFMT(meta.st_mode))
@@ -649,6 +658,7 @@ def delete_locked(path, identity):
 
 
 def cleanup_root(path, excluded):
+    import windows
     path = Path(path)
     if not path.is_absolute() or len(path.drive) != 2:
         raise OSError(t('engine.err.need_dir'))
@@ -656,9 +666,23 @@ def cleanup_root(path, excluded):
     home = Path.home()
     protected = [path.anchor, home, *excluded]
     protected.extend(home / name for name in ('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos'))
+    for getter in (windows.downloads_folder, windows.documents_folder):
+        try:
+            folder = getter()
+            if folder:
+                protected.append(folder)
+        except (AttributeError, OSError, ValueError):
+            pass
+    for env_name in ('OneDrive', 'OneDriveConsumer', 'OneDriveCommercial'):
+        root = os.environ.get(env_name)
+        if root:
+            protected.append(root)
+            protected.extend(os.path.join(root, name) for name in ('Desktop', 'Documents', 'Downloads', 'Music', 'Pictures', 'Videos'))
     protected.extend(os.environ[key] for key in ('WINDIR', 'LOCALAPPDATA', 'APPDATA', 'ProgramFiles',
                                                  'ProgramFiles(x86)', 'ProgramData') if os.environ.get(key))
-    if any(within(other, path) for other in protected) or any(':' in part for part in path.parts[1:]):
+    if (any(within(other, path) for other in protected)
+            or any(within(path, other) for other in excluded)
+            or any(':' in part for part in path.parts[1:])):
         raise OSError(t('engine.err.skip_item', path=path))
     ancestors = []
     for parent in reversed(path.parents):
@@ -736,7 +760,7 @@ def clean(plan, cancel, progress, hwnd=None):
             errors.append(t('dialog.err_replaced'))
         elif items:
             # Windows shows the final confirmation for its managed, all-volumes bin.
-            code = ct.windll.shell32.SHEmptyRecycleBinW(hwnd, None, 0)
+            code = _shell_api().SHEmptyRecycleBinW(hwnd, None, 0)
             if code:
                 errors.append(t('cleaners.err.recycle_win', code=code & 0xffffffff))
             after, remaining = recycle_bin_size()

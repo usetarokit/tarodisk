@@ -73,6 +73,37 @@ class ProjectSearchTests(unittest.TestCase):
 
         self.assertEqual(self.search(), sorted(expected))
 
+    def test_delete_removes_interior_junction_without_touching_target(self):
+        import os
+        import subprocess
+        proj = self.root / 'app'
+        node_project(proj)
+        outside = self.root / 'outside-secret'
+        outside.mkdir()
+        secret = outside / 'keep.txt'
+        secret.write_text('keep me', encoding='utf-8')
+        link = proj / 'node_modules' / 'linked-pkg'
+        if os.name == 'nt':
+            subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(outside)], check=True, capture_output=True)
+        else:
+            link.symlink_to(outside, target_is_directory=True)
+
+        errors = []
+        ok = projects.delete(str(proj / 'node_modules'), errors)
+        self.assertTrue(ok, errors)
+        self.assertEqual(errors, [])
+        self.assertFalse((proj / 'node_modules').exists())
+        self.assertTrue(secret.is_file())
+        self.assertEqual(secret.read_text(encoding='utf-8'), 'keep me')
+
+    def test_delete_respects_excluded_folders(self):
+        proj = self.root / 'excluded-proj'
+        node_project(proj)
+        errors = []
+        self.assertFalse(projects.delete(str(proj / 'node_modules'), errors, excluded=(str(proj),)))
+        self.assertTrue((proj / 'node_modules').is_dir())
+        self.assertTrue(errors)
+
 
 class CleanupTimingTests(unittest.TestCase):
     def test_the_summary_says_how_long_the_cleanup_took(self):

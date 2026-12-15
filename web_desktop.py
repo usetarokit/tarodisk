@@ -1,6 +1,8 @@
 """Local Vue shell. Tk owns the existing controller, dialogs and job queue in its own process."""
 import copy
 import ctypes as ct
+import ctypes.wintypes as wt
+import functools
 import json
 import multiprocessing
 import sys
@@ -10,7 +12,6 @@ import tkinter as tk
 
 import askai
 import dashboard
-import askai
 import dashboard_data
 import errorlog
 import i18n
@@ -259,7 +260,9 @@ class Controller:
                     readingHealth=mode == 'dashboard' and data['health']['busy'],
                     status=app.status.get(), locale=i18n.active_locale(), version=self.desktop.VERSION,
                     admin=app.is_admin, update=self.update(), checking=app.update_checking,
-                    aiProvider=askai.default_provider(), dialog=self.dialogs.current(),
+                    aiProvider=askai.default_provider(),
+                    aiProviders=[[pid, label, prefill] for pid, label, _, prefill in askai.PROVIDERS],
+                    dialog=self.dialogs.current(),
                     theme=i18n.read_settings().get('appearance', 'system') if mode == 'settings' else None)
 
     def cleaning(self):
@@ -384,6 +387,9 @@ class Controller:
             raise ValueError(name)
 
     def request(self, name, args):
+        if not isinstance(name, str):
+            raise ValueError(name)
+        args = args if isinstance(args, dict) else {}
         # The native dialog owns input even though WebView2 runs in another process.
         dialog = self.app.root.grab_current()
         if dialog is not None and name not in ('snapshot', 'bootstrap'):
@@ -393,8 +399,10 @@ class Controller:
             self.app.close()
             return {'closing': bool(self.app.closing)}
         if self.app.closing:
-            return {}
+            return {'closing': True}
         result = self.action(name, args)
+        if self.app.closing:
+            return {'closing': True}
         state = self.snapshot()
         # Skip IPC serialization and Vue updates when no field on screen changed.
         if name == 'snapshot' and state == self.last_state:
@@ -403,7 +411,7 @@ class Controller:
         response = dict(state=state, result=result)
         if self.catalog != i18n.active_locale() or name == 'bootstrap':
             self.catalog = i18n.active_locale()
-            response['catalog'] = i18n._load_json(self.catalog)
+            response['catalog'] = {**i18n._fallback_catalog, **i18n._load_json(self.catalog)}
             response['appearance'] = i18n.read_settings().get('appearance', 'system')
         return response
 
@@ -466,14 +474,33 @@ WINDOW_HIT_TESTS = {
 }
 
 
+@functools.lru_cache(maxsize=1)
+def _win32_user():
+    lib = ct.WinDLL('user32', use_last_error=True)
+    lib.SetForegroundWindow.argtypes = [wt.HWND]
+    lib.SetForegroundWindow.restype = wt.BOOL
+    lib.ReleaseCapture.argtypes = []
+    lib.ReleaseCapture.restype = wt.BOOL
+    lib.SendMessageW.argtypes = [wt.HWND, wt.UINT, wt.WPARAM, wt.LPARAM]
+    lib.SendMessageW.restype = wt.LPARAM
+    return lib
+
+
+@functools.lru_cache(maxsize=1)
+def _win32_dwm():
+    lib = ct.WinDLL('dwmapi')
+    lib.DwmSetWindowAttribute.argtypes = [wt.HWND, wt.DWORD, ct.c_void_p, wt.DWORD]
+    lib.DwmSetWindowAttribute.restype = wt.HRESULT
+    return lib
+
+
 def _configure_frameless_native(native):
     if sys.platform != 'win32' or native is None:
         return
     try:
-        import ctypes
-        hwnd = int(native.Handle.ToInt64())
+        hwnd = wt.HWND(int(native.Handle.ToInt64()))
         # Windows 11 rounded corners (DWMWA_WINDOW_CORNER_PREFERENCE = 33, DWMWCP_ROUND = 2).
-        ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 33, ctypes.byref(ctypes.c_int(2)), 4)
+        _win32_dwm().DwmSetWindowAttribute(hwnd, 33, ct.byref(ct.c_int(2)), 4)
     except Exception:
         pass
     try:
@@ -562,10 +589,11 @@ class TrayMinimizer:
     The icon lives on the window's own WinForms thread, so no extra process or thread is needed.
     """
 
-    def __init__(self, window, api, icon_path):
+    def __init__(self, window, api, icon_path, suspender=None):
         self.window = window
         self.api = api
         self.icon_path = icon_path
+        self.suspender = suspender
         self.icon = None
         self.hidden = False
         self.was_maximized = False
@@ -614,14 +642,35 @@ class TrayMinimizer:
         self._hide()
         return True
 
+    @staticmethod
+    def _dispose_icon(icon):
+        if icon is None:
+            return
+        menu = getattr(icon, 'ContextMenuStrip', None)
+        try:
+            icon.Visible = False
+        except Exception:
+            pass
+        try:
+            icon.Dispose()
+        except Exception:
+            pass
+        if menu is not None:
+            try:
+                menu.Dispose()
+            except Exception:
+                pass
+
     def _hide(self):
         self.was_maximized = self.api._maximized
+        if self.suspender is not None:
+            self.suspender.suspend()
 
         def step():
             native = self.window.native
             try:
-                if self.icon is not None:
-                    self.icon.Dispose()
+                old_icon, self.icon = self.icon, None
+                self._dispose_icon(old_icon)
                 self.icon = self._build_icon()
                 self.icon.Visible = True
                 native.Hide()
@@ -637,6 +686,8 @@ class TrayMinimizer:
 
     def _show(self, native):
         from System.Windows.Forms import FormWindowState
+        if self.suspender is not None:
+            self.suspender.resume()
         native.Show()
         native.WindowState = FormWindowState.Maximized if self.was_maximized else FormWindowState.Normal
         native.Activate()
@@ -655,7 +706,7 @@ class TrayMinimizer:
                 elif native.WindowState == FormWindowState.Minimized:
                     native.WindowState = FormWindowState.Maximized if self.api._maximized else FormWindowState.Normal
                 native.Activate()
-                ct.windll.user32.SetForegroundWindow(ct.c_void_p(int(native.Handle.ToInt64())))
+                _win32_user().SetForegroundWindow(wt.HWND(int(native.Handle.ToInt64())))
             except Exception:
                 errorlog.record(*sys.exc_info())
         self._on_ui_thread(step)
@@ -677,13 +728,7 @@ class TrayMinimizer:
 
     def dispose(self):
         icon, self.icon = self.icon, None
-        if icon is None:
-            return
-        try:
-            icon.Visible = False
-            icon.Dispose()
-        except Exception:
-            pass
+        self._dispose_icon(icon)
 
 
 class Bridge:
@@ -703,17 +748,22 @@ class Bridge:
     def _set_maximized(self, value):
         self._maximized = bool(value)
 
-    def request(self, name, args):
-        with self._lock:
+    def request(self, name, args, timeout=None):
+        acquired = self._lock.acquire() if timeout is None else self._lock.acquire(timeout=timeout)
+        if not acquired:
+            return {'busy': True}
+        try:
             if self._closing:
                 return {}
             if sys.platform == 'win32' and name not in ('snapshot', 'bootstrap'):
                 windows.allow_foreground()
             self._pipe.send_bytes(json.dumps([name, args]).encode())
             reply = json.loads(self._pipe.recv_bytes())
-            if name == 'close':
-                self._closing = reply.get('closing', False)
+            if name == 'close' or reply.get('closing'):
+                self._closing = bool(reply.get('closing', False))
             return reply
+        finally:
+            self._lock.release()
 
     def window_drag(self, hit='caption'):
         if hit not in WINDOW_HIT_TESTS:
@@ -724,13 +774,13 @@ class Bridge:
             return False
         code = WINDOW_HIT_TESTS[hit]
         try:
-            import ctypes
             from System import Action
 
             def _begin():
-                hwnd = int(native.Handle.ToInt64())
-                ctypes.windll.user32.ReleaseCapture()
-                ctypes.windll.user32.SendMessageW(hwnd, 0x00A1, code, 0)
+                hwnd = wt.HWND(int(native.Handle.ToInt64()))
+                user32 = _win32_user()
+                user32.ReleaseCapture()
+                user32.SendMessageW(hwnd, 0x00A1, code, 0)
 
             native.BeginInvoke(Action(_begin))
             return True
@@ -772,8 +822,16 @@ class Bridge:
         native = getattr(window, 'native', None) if window else None
         if native is not None and sys.platform == 'win32':
             try:
+                from System import Action
                 from System.Windows.Forms import FormWindowState
-                self._maximized = native.WindowState == FormWindowState.Maximized
+
+                def _read():
+                    self._maximized = native.WindowState == FormWindowState.Maximized
+
+                if getattr(native, 'InvokeRequired', False):
+                    native.Invoke(Action(_read))
+                else:
+                    _read()
             except Exception:
                 pass
         return {'maximized': self._maximized}
@@ -872,7 +930,7 @@ def run(page, scope, *, test_profile=None, version='', instance=None):
         if not process.is_alive():
             return True
         try:
-            api.request('close', {})
+            api.request('close', {}, timeout=1.5)
         except (EOFError, OSError):
             return True
         return False
@@ -924,7 +982,7 @@ def run(page, scope, *, test_profile=None, version='', instance=None):
         api._set_maximized(False)
         suspender.resume()
 
-    tray = TrayMinimizer(window, api, i18n.resource_path('assets', 'disk-inspector.ico'))
+    tray = TrayMinimizer(window, api, i18n.resource_path('assets', 'disk-inspector.ico'), suspender=suspender)
     api._hide_on_close = tray.on_close_button
     if instance is not None:
         instance.listen(tray.bring_to_front)  # another launch asked for this window

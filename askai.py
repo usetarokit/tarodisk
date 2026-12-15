@@ -17,41 +17,56 @@ PROVIDERS = (
 PROVIDER_MAP = {item[0]: item for item in PROVIDERS}
 PROVIDER_IDS = frozenset(PROVIDER_MAP)
 _PUBLIC_PROFILES = frozenset({'public', 'default', 'default user', 'all users'})
-_USERS_DIR_RE = re.compile(r'^[A-Za-z]:[\\/](?:Users)[\\/]([^\\/]+)(?=[\\/]|$)', re.IGNORECASE)
+_USERS_DIR_RE = re.compile(
+    r'(?:\\\\\?\\(?:UNC\\)?)?(?:[A-Za-z]:|\\\\[^\\/\s]+(?:[\\/][^\\/\s]+)?)[\\/]Users[\\/]([^\\/\s"\'<>|:;,\)\]\}]+)',
+    re.IGNORECASE,
+)
 MAX_URL_PROMPT = 1500
 
 
-def redact_path(path: str) -> str:
-    """Replace the current user's profile path or \\Users\\<name> segment with %USERPROFILE%."""
-    if not path:
+def redact_text(text: str) -> str:
+    """Replace user profile paths or \\Users\\<name> segments anywhere in text with %USERPROFILE%."""
+    if not text:
         return ''
     candidates = []
     for candidate in (os.environ.get('USERPROFILE'), os.path.expanduser('~')):
         if candidate and candidate != '~':
             candidates.append(candidate.rstrip('\\/'))
+    result = text
     for home in sorted(set(candidates), key=len, reverse=True):
-        pattern = re.compile(r'^' + re.escape(home) + r'(?=[\\/]|$)', re.IGNORECASE)
-        updated, count = pattern.subn('%USERPROFILE%', path, count=1)
-        if count:
-            return updated
-    match = _USERS_DIR_RE.match(path)
-    if match and match.group(1).casefold() not in _PUBLIC_PROFILES:
-        return '%USERPROFILE%' + path[match.end():]
-    return path
+        # Match optional \\?\ prefix and either backslash or forward-slash separators.
+        parts = [re.escape(part) for part in re.split(r'[\\/]+', home) if part]
+        if not parts:
+            continue
+        pattern = re.compile(r'(?:\\\\\?\\)?' + r'[\\/]+'.join(parts) + r'(?=[\\/\s"\'<>|]|$)', re.IGNORECASE)
+        result = pattern.sub('%USERPROFILE%', result)
+
+    def _mask_user(match):
+        if match.group(1).casefold() in _PUBLIC_PROFILES:
+            return match.group(0)
+        return '%USERPROFILE%'
+
+    return _USERS_DIR_RE.sub(_mask_user, result)
+
+
+def redact_path(path: str) -> str:
+    """Replace the current user's profile path or \\Users\\<name> segment with %USERPROFILE%."""
+    return redact_text(path)
 
 
 def build_prompt(name: str, path: str, size_text: str, what: str = '', advice: str = '', reason: str = '') -> str:
     """Build a plain-language question about a file without exposing local usernames."""
+    safe_path = redact_text(path)
     prompt = t(
         'askai.prompt',
-        name=name or redact_path(path),
-        path=redact_path(path),
+        name=redact_text(name) or safe_path,
+        path=safe_path,
         size=size_text or '—',
-        what=what or t('askai.unknown'),
-        advice=advice or t('askai.unknown'),
+        what=redact_text(what) or t('askai.unknown'),
+        advice=redact_text(advice) or t('askai.unknown'),
     )
     if reason:
-        prompt += f'\n{reason}'
+        prompt += f'\n{redact_text(reason)}'
     return prompt
 
 

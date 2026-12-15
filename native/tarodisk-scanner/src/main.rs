@@ -45,10 +45,22 @@ fn within_selected(loc: &str, prev: &str) -> bool {
     crate::classifier::within_norm(loc, prev)
 }
 
+fn canonical_win_drive(mut abs: String) -> String {
+    let bytes = abs.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        let upper = (bytes[0] as char).to_ascii_uppercase();
+        let mut s = String::with_capacity(abs.len());
+        s.push(upper);
+        s.push_str(&abs[1..]);
+        abs = s;
+    }
+    abs
+}
+
 fn select_roots(roots: &[String]) -> Vec<String> {
     let mut map: HashMap<String, String> = HashMap::new();
     for r in roots {
-        let abs = crate::model::plain_win(r);
+        let abs = canonical_win_drive(crate::model::plain_win(r));
         let norm = normal_win_path(&abs);
         map.insert(norm, abs);
     }
@@ -174,45 +186,27 @@ fn run() -> i32 {
     sorted_exclusions.sort();
 
     let cancel = Arc::new(AtomicBool::new(false));
-    {
-        let cancel_flag = Arc::clone(&cancel);
-        std::thread::spawn(move || {
-            let stdin = io::stdin();
-            for line in stdin.lock().lines() {
-                match line {
-                    Ok(l) => {
-                        if l.trim() == "cancel" {
-                            cancel_flag.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                    }
-                    Err(_) => break,
-                }
-            }
-            if watch_eof {
-                cancel_flag.store(true, Ordering::Relaxed);
-            }
-        });
-    }
+    spawn_stdin_cancel_watcher(Arc::clone(&cancel), watch_eof);
 
     let emitter = Emitter::new();
     let overall_started = Instant::now();
     let classifier = Classifier::new(&config.policy, config.now_ns);
     let mut methods: HashMap<String, String> = HashMap::new();
+    let mut pre_emitted_root: Option<String> = None;
 
     // Fast path: damage-proof incremental MFT scan for single fixed drive
     if config.fast && selected_roots.len() == 1 && is_drive_root(&selected_roots[0]) {
         let root = &selected_roots[0];
         if let Err(err_msg) = check_root_accessible(root, &config.strings) {
             let _ = err_msg; // handled below in main loop cleanly if inaccessible
-        } else {
+        } else if config.previous_db.is_some() {
             let root_started = Instant::now();
             if config.trace {
                 emitter.emit("root_start", json!({ "root": root }));
             }
-            if config.previous_db.is_some() {
-                emitter.stage(root, &config.strings.method_mft_opening, false);
-                match incremental::try_incremental_mft_scan(
+            emitter.stage(root, &config.strings.method_mft_opening, false);
+            pre_emitted_root = Some(root.clone());
+            match incremental::try_incremental_mft_scan(
                     root,
                     &classifier,
                     &exclusions,
@@ -271,7 +265,6 @@ fn run() -> i32 {
                         // Fall through to full scan (which will fallback to win_walk for this error)
                     }
                 }
-            }
         }
     }
 
@@ -291,7 +284,8 @@ fn run() -> i32 {
             return 2;
         }
         let root_started = Instant::now();
-        if config.trace {
+        let already_started = pre_emitted_root.as_deref() == Some(root.as_str());
+        if config.trace && !already_started {
             emitter.emit("root_start", json!({ "root": root }));
         }
         if let Err(err_msg) = check_root_accessible(root, &config.strings) {
@@ -328,7 +322,9 @@ fn run() -> i32 {
         let mut method_detail = config.strings.method_standard.clone();
 
         if config.fast && is_drive_root(root) {
-            emitter.stage(root, &config.strings.method_mft_opening, false);
+            if !already_started {
+                emitter.stage(root, &config.strings.method_mft_opening, false);
+            }
             let mft_t0 = Instant::now();
             match open_volume_mft(root, &config.strings) {
                 Ok(vol) => {
@@ -914,5 +910,32 @@ mod tests {
             &dummy_strings,
         )
         .is_err());
+    }
+
+    #[test]
+    fn test_age_blob_entry_is_compact_and_backward_compatible() {
+        use crate::db::AgeBlobEntry;
+        let entry = AgeBlobEntry {
+            block: 7,
+            is_old_tmp: true,
+            is_downloads: false,
+            mtime_ns: 123456789,
+        };
+        let encoded = serde_json::to_string(&entry).unwrap();
+        assert!(!encoded.contains("path"));
+        let legacy = r#"[{"path":"C:\\Users\\Alice\\a.tmp","block":7,"is_old_tmp":true,"is_downloads":false,"mtime_ns":123456789}]"#;
+        let decoded: Vec<AgeBlobEntry> = serde_json::from_str(legacy).unwrap();
+        assert_eq!(decoded.len(), 1);
+        assert_eq!(decoded[0].block, 7);
+        assert!(decoded[0].is_old_tmp);
+    }
+
+    #[test]
+    fn test_select_roots_normalizes_drive_case() {
+        assert_eq!(select_roots(&["c:\\".to_string()]), vec!["C:\\".to_string()]);
+        assert_eq!(
+            select_roots(&["d:\\Projects".to_string()]),
+            vec!["D:\\Projects".to_string()]
+        );
     }
 }

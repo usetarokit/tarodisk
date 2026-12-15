@@ -155,10 +155,10 @@ def unsafe_attributes(meta):
 def checked_stat(path, parents=False):
     if parents:
         for ancestor in reversed(Path(path).parents):
-            meta = os.lstat(ancestor)
+            meta = os.lstat(cleaners.extended(ancestor))
             if unsafe_attributes(meta) or not stat.S_ISDIR(meta.st_mode):
                 raise OSError(t('engine.err.skip_parent', path=ancestor))
-    meta = os.lstat(path)
+    meta = os.lstat(cleaners.extended(path))
     if unsafe_attributes(meta):
         raise OSError(t('engine.err.skip_item', path=path))
     return meta
@@ -336,16 +336,18 @@ def _walk_parallel(root, policy, exclusions, excluded_names, cancel, win_managed
     work = deque([(root, None)])
     active = 0
     cond = threading.Condition()
+    stop = threading.Event()
     results_queue = queue.Queue(maxsize=256)
     n_workers = scan_worker_count(root)
+    worker_errors = []
 
     def worker():
         nonlocal active
-        while not cancel.is_set():
+        while not (cancel.is_set() or stop.is_set()):
             with cond:
-                while not work and active > 0 and not cancel.is_set():
+                while not work and active > 0 and not (cancel.is_set() or stop.is_set()):
                     cond.wait(timeout=0.05)
-                if cancel.is_set() or not work:
+                if cancel.is_set() or stop.is_set() or not work:
                     break
                 dir_path, parent_path = work.pop()
                 active += 1
@@ -355,46 +357,58 @@ def _walk_parallel(root, policy, exclusions, excluded_names, cancel, win_managed
             issues_batch = []
             subdirs = []
             try:
-                info = policy.folder(dir_path)
-                with os.scandir(dir_path) as it:
-                    for entry in it:
-                        if cancel.is_set():
-                            break
-                        lower_name = entry.name.lower()
-                        if lower_name in {'$recycle.bin', 'system volume information'}:
-                            issues_batch.append((entry.path, win_managed_msg))
-                            continue
-                        if lower_name in excluded_names and normal(entry.path) in exclusions:
-                            continue
-                        try:
-                            meta = entry.stat(follow_symlinks=False)
-                            if unsafe_attributes(meta) or entry.is_symlink():
-                                issues_batch.append((entry.path, link_reason(entry.path, meta)))
-                            elif stat.S_ISDIR(meta.st_mode):
-                                subdirs.append((entry.path, dir_path))
-                            elif stat.S_ISREG(meta.st_mode):
-                                ext = os.path.splitext(lower_name)[1]
-                                kind, advice, reason, what = policy.classify(
-                                    entry.path, meta, dir_path, entry.name, ext, lower=lower_name, info=info
-                                )
-                                sz = meta.st_size
-                                file_batch.append((
-                                    entry.name, ext, kind, what, advice, reason,
-                                    sz, meta.st_mtime_ns, getattr(meta, 'st_birthtime_ns', meta.st_ctime_ns),
-                                ))
-                                dir_size += sz
-                                dir_count += 1
-                        except OSError as error:
-                            issues_batch.append((entry.path, error))
-            except OSError as error:
-                issues_batch.append((dir_path, error))
-            with cond:
-                if subdirs and not cancel.is_set():
-                    work.extend(subdirs)
-                active -= 1
-                cond.notify_all()
-            item = (dir_path, parent_path, dir_size, dir_count, file_batch, issues_batch)
-            results_queue.put(item)
+                try:
+                    info = policy.folder(dir_path)
+                    with os.scandir(cleaners.extended(dir_path)) as it:
+                        for entry in it:
+                            if cancel.is_set() or stop.is_set():
+                                break
+                            entry_path = os.path.join(dir_path, entry.name)
+                            lower_name = entry.name.lower()
+                            if lower_name in {'$recycle.bin', 'system volume information'}:
+                                issues_batch.append((entry_path, win_managed_msg))
+                                continue
+                            if lower_name in excluded_names and normal(entry_path) in exclusions:
+                                continue
+                            try:
+                                meta = entry.stat(follow_symlinks=False)
+                                if unsafe_attributes(meta) or entry.is_symlink():
+                                    issues_batch.append((entry_path, link_reason(entry_path, meta)))
+                                elif stat.S_ISDIR(meta.st_mode):
+                                    subdirs.append((entry_path, dir_path))
+                                elif stat.S_ISREG(meta.st_mode):
+                                    ext = os.path.splitext(lower_name)[1]
+                                    kind, advice, reason, what = policy.classify(
+                                        entry_path, meta, dir_path, entry.name, ext, lower=lower_name, info=info
+                                    )
+                                    sz = meta.st_size
+                                    file_batch.append((
+                                        entry.name, ext, kind, what, advice, reason,
+                                        sz, meta.st_mtime_ns, getattr(meta, 'st_birthtime_ns', meta.st_ctime_ns),
+                                    ))
+                                    dir_size += sz
+                                    dir_count += 1
+                            except OSError as error:
+                                issues_batch.append((entry_path, error))
+                except OSError as error:
+                    issues_batch.append((dir_path, error))
+            except Exception as exc:
+                worker_errors.append(exc)
+                stop.set()
+            finally:
+                with cond:
+                    if subdirs and not (cancel.is_set() or stop.is_set()):
+                        work.extend(subdirs)
+                    active -= 1
+                    cond.notify_all()
+            if not stop.is_set():
+                item = (dir_path, parent_path, dir_size, dir_count, file_batch, issues_batch)
+                while not stop.is_set():
+                    try:
+                        results_queue.put(item, timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
 
     def run_workers():
         threads = [threading.Thread(target=worker, daemon=True) for _ in range(n_workers)]
@@ -404,12 +418,26 @@ def _walk_parallel(root, policy, exclusions, excluded_names, cancel, win_managed
             thread.join()
         results_queue.put(None)
 
-    threading.Thread(target=run_workers, daemon=True).start()
-    while True:
-        item = results_queue.get()
-        if item is None:
-            break
-        on_batch(*item)
+    feeder = threading.Thread(target=run_workers, daemon=True)
+    feeder.start()
+    try:
+        while True:
+            item = results_queue.get()
+            if item is None:
+                break
+            on_batch(*item)
+    finally:
+        stop.set()
+        with cond:
+            cond.notify_all()
+        while feeder.is_alive():
+            try:
+                results_queue.get_nowait()
+            except queue.Empty:
+                feeder.join(timeout=0.05)
+        feeder.join(timeout=1.0)
+    if worker_errors:
+        raise worker_errors[0]
 
 
 def scan(connection, roots, cancel, progress, exclusions=(), *, fast=False, stage=None, trace=None, conflict_trace=None, phase=None, cache_dir=None):
@@ -509,8 +537,14 @@ def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False
         write_seconds = 0.0
         write_batches = 0
 
-    # Eliminate overlapping roots before walking them.
-    normalized = sorted({normal(path): os.path.abspath(path) for path in roots}.items(),
+    # Eliminate overlapping roots before walking them, normalizing drive letters to uppercase.
+    def _canon_abs(path):
+        abs_path = os.path.abspath(path)
+        if len(abs_path) >= 2 and abs_path[1] == ':' and abs_path[0].isalpha():
+            return abs_path[0].upper() + abs_path[1:]
+        return abs_path
+
+    normalized = sorted({normal(path): _canon_abs(path) for path in roots}.items(),
                         key=lambda pair: len(pair[0]))
     selected = {}
     for location, path in normalized:
@@ -811,7 +845,7 @@ def fingerprint(row, cancel, full):
     meta = checked_file(row)
     identity = (meta.st_dev, meta.st_ino)
     digest = _new_hasher(full)
-    with open(row['path'], 'rb') as stream:
+    with open(cleaners.extended(row['path']), 'rb') as stream:
         current = os.fstat(stream.fileno())
         if (current.st_dev, current.st_ino) != identity or snapshot(current) != snapshot(meta):
             raise OSError(t('engine.err.changed_on_open'))
@@ -1361,7 +1395,14 @@ def save_trend_summary(connection, directory, scan_date):
         os.replace(temp, target)
     finally:
         temp.unlink(missing_ok=True)
-    saved = sorted(folder.glob(f'{scope}-*.json'), key=lambda path: int(path.stem.rsplit('-', 1)[1]), reverse=True)
+    def _trend_stamp(path):
+        try:
+            return int(path.stem.rsplit('-', 1)[1])
+        except (IndexError, ValueError):
+            return -1
+
+    saved = sorted((path for path in folder.glob(f'{scope}-*.json') if _trend_stamp(path) >= 0),
+                   key=_trend_stamp, reverse=True)
     for old in saved[BASELINE_KEEP:]:
         try:
             old.unlink(missing_ok=True)
@@ -1421,7 +1462,8 @@ def _extend_history(directory, roots, scan_date=None, scan_keys=None, cancel=Non
         if c in kept_all or c == scan_date
     )
     target = folder / f'history-{scope}-{stamp}.diskscan'
-    temp = folder / f'history-{scope}-{stamp}.tmp'
+    temp = folder / f'history-{scope}-{stamp}-{os.getpid()}-{threading.get_ident()}.tmp'
+    temp.unlink(missing_ok=True)
     try:
         if existing is not None and not older_loose:
             shutil.copyfile(existing, temp)
@@ -1596,9 +1638,11 @@ def compare_baseline(connection, path, cancel):
     wanted = None
     if isinstance(path, Snapshot):
         wanted, path = path.captured, _history_now(path)
-    connection.execute('ATTACH DATABASE ? AS previous', (Path(path).resolve().as_uri() + '?mode=ro',))
+    attached = False
     connection.set_progress_handler(cancel.is_set, 10_000)
     try:
+        connection.execute('ATTACH DATABASE ? AS previous', (Path(path).resolve().as_uri() + '?mode=ro',))
+        attached = True
         meta = connection.execute('SELECT version, captured FROM previous.baseline_meta LIMIT 1').fetchone()
         if not meta or meta['version'] not in BASELINE_VERSIONS:
             raise ValueError(t('engine.err.baseline_version'))
@@ -1666,8 +1710,11 @@ def compare_baseline(connection, path, cancel):
         raise ValueError(t('engine.err.baseline_read', error=error)) from error
     finally:
         connection.set_progress_handler(None, 0)
+        if connection.in_transaction:
+            connection.rollback()
         connection.execute('DROP TABLE IF EXISTS temp.baseline_now')
-        connection.execute('DETACH DATABASE previous')
+        if attached:
+            connection.execute('DETACH DATABASE previous')
 
 
 def growth_top(connection, limit=8):
@@ -1676,18 +1723,50 @@ def growth_top(connection, limit=8):
     Each entry is a dict; folder is None for a single file.
     """
     red = verdict.db_values(verdict.RED)
-    game = "f.kind = 'game' AND f.advice IN (?, ?)"
-    entries = [{'name': row['name'], 'path': row['path'], 'folder': None, 'what': row['what'] or '',
-                'reason': row['reason'] or '', 'count': 1,
-                'delta': row['delta'], 'previous': row['previous'], 'size': row['size']}
-               for row in connection.execute(f'''
-                   SELECT f.name, f.path, f.what, f.reason, f.size, g.delta, g.previous FROM growth g JOIN files f ON f.id = g.id
-                   WHERE NOT ({game}) ORDER BY abs(g.delta) DESC LIMIT ?''', (*red, limit))]
-    for row in connection.execute(f'''
+    if is_normalized(connection):
+        path_expr = "CASE WHEN substr(d.path, -1) IN ('\\', '/') THEN d.path || r.name ELSE d.path || '\\' || r.name END"
+        game_cond = "r.kind = 'game' AND r.advice IN (?, ?)"
+        entries = [{'name': row['name'], 'path': row['path'], 'folder': None, 'what': row['what'] or '',
+                    'reason': row['reason'] or '', 'count': 1,
+                    'delta': row['delta'], 'previous': row['previous'], 'size': row['size']}
+                   for row in connection.execute(f'''
+                       WITH top_g AS (
+                           SELECT g.id, g.delta, g.previous
+                           FROM growth g JOIN files_raw r ON r.id = g.id
+                           WHERE NOT ({game_cond})
+                           ORDER BY abs(g.delta) DESC LIMIT ?
+                       )
+                       SELECT r.name, {path_expr} AS path, sw.val AS what, sr.val AS reason,
+                              r.size, top_g.delta, top_g.previous
+                       FROM top_g
+                       JOIN files_raw r ON r.id = top_g.id
+                       JOIN folders_raw d ON d.id = r.folder_id
+                       LEFT JOIN strings sw ON sw.id = r.what_id
+                       LEFT JOIN strings sr ON sr.id = r.reason_id
+                       ORDER BY abs(top_g.delta) DESC''', (*red, limit))]
+        game_rows = connection.execute(f'''
+            SELECT sw.val AS what, min(r.name) AS name, min({path_expr}) AS low, max({path_expr}) AS high,
+                   count(*) AS count, sum(g.delta) AS delta, sum(g.previous) AS previous, sum(r.size) AS size
+            FROM growth g
+            JOIN files_raw r ON r.id = g.id
+            JOIN folders_raw d ON d.id = r.folder_id
+            LEFT JOIN strings sw ON sw.id = r.what_id
+            WHERE {game_cond}
+            GROUP BY sw.val HAVING sum(g.delta) != 0 ORDER BY abs(sum(g.delta)) DESC LIMIT ?''', (*red, limit))
+    else:
+        game = "f.kind = 'game' AND f.advice IN (?, ?)"
+        entries = [{'name': row['name'], 'path': row['path'], 'folder': None, 'what': row['what'] or '',
+                    'reason': row['reason'] or '', 'count': 1,
+                    'delta': row['delta'], 'previous': row['previous'], 'size': row['size']}
+                   for row in connection.execute(f'''
+                       SELECT f.name, f.path, f.what, f.reason, f.size, g.delta, g.previous FROM growth g JOIN files f ON f.id = g.id
+                       WHERE NOT ({game}) ORDER BY abs(g.delta) DESC LIMIT ?''', (*red, limit))]
+        game_rows = connection.execute(f'''
             SELECT f.what, min(f.name) AS name, min(f.path) AS low, max(f.path) AS high, count(*) AS count,
                    sum(g.delta) AS delta, sum(g.previous) AS previous, sum(f.size) AS size
             FROM growth g JOIN files f ON f.id = g.id WHERE {game}
-            GROUP BY f.what HAVING sum(g.delta) != 0 ORDER BY abs(sum(g.delta)) DESC LIMIT ?''', (*red, limit)):
+            GROUP BY f.what HAVING sum(g.delta) != 0 ORDER BY abs(sum(g.delta)) DESC LIMIT ?''', (*red, limit))
+    for row in game_rows:
         folder = None
         if row['count'] > 1:
             try:  # the first and last path in order share exactly what all of them share
@@ -1707,14 +1786,18 @@ def cleanup_plan(connection, volume, target, cancel, allocation, progress=None):
     """Pick deletable files, then verified duplicate copies, on one volume until target bytes are reached."""
     policy = Policy()
     prefix = normal(volume).rstrip(os.sep) + os.sep
-    # Stored paths keep the drive letter's real case; a range on the indexed path column avoids a full scan.
-    low, high = prefix.upper(), prefix.upper()[:-1] + chr(ord(os.sep) + 1)
+    # Match both uppercase and lowercase drive letters in case an older scan stored a lowercase root.
+    low_u, high_u = prefix.upper(), prefix.upper()[:-1] + chr(ord(os.sep) + 1)
+    low_l, high_l = prefix.lower(), prefix.lower()[:-1] + chr(ord(os.sep) + 1)
+    vol_range_d = '((d.path >= ? AND d.path < ?) OR (d.path >= ? AND d.path < ?))'
+    vol_range_p = '((path >= ? AND path < ?) OR (path >= ? AND path < ?))'
+    vol_params = (low_u, high_u, low_l, high_l)
     connection.set_progress_handler(cancel.is_set, 20000)
     try:
         green_vals = verdict.db_values(verdict.GREEN)
         amber_vals = verdict.db_values(verdict.AMBER)
         if is_normalized(connection):
-            deletable = connection.execute('''
+            deletable = connection.execute(f'''
                 SELECT r.id,
                        CASE WHEN substr(d.path, -1) IN ('\\', '/') THEN d.path || r.name ELSE d.path || '\\' || r.name END AS path,
                        d.path AS folder, r.name, r.ext, r.kind, sw.val AS what, r.advice, sr.val AS reason,
@@ -1723,10 +1806,12 @@ def cleanup_plan(connection, volume, target, cancel, allocation, progress=None):
                 JOIN folders_raw d ON d.id = r.folder_id
                 LEFT JOIN strings sw ON sw.id = r.what_id
                 LEFT JOIN strings sr ON sr.id = r.reason_id
-                WHERE r.advice IN (?, ?) AND r.size >= ? AND d.path >= ? AND d.path < ?
-                ORDER BY r.size DESC, r.id''', (*green_vals, PLAN_MINIMUM, low, high)).fetchall()
-            # One kept copy per duplicate group: prefer a copy on another volume, then a protected one, then the oldest.
+                WHERE r.advice IN (?, ?) AND r.size >= ? AND {vol_range_d}
+                ORDER BY r.size DESC, r.id''', (*green_vals, PLAN_MINIMUM, *vol_params)).fetchall()
+            # One kept copy per duplicate group: other volume, then protected, then amber, then green (so green
+            # copies already marked 'deletable' are never picked as 'keep' while an amber copy is deleted).
             path_expr = "CASE WHEN substr(d.path, -1) IN ('\\', '/') THEN d.path || r.name ELSE d.path || '\\' || r.name END"
+            on_vol_expr = f'(({path_expr}) >= ? AND ({path_expr}) < ?) OR (({path_expr}) >= ? AND ({path_expr}) < ?)'
             copies = connection.execute(f'''
                 WITH grouped AS MATERIALIZED (
                     SELECT r.id, {path_expr} AS path,
@@ -1734,8 +1819,10 @@ def cleanup_plan(connection, volume, target, cancel, allocation, progress=None):
                            r.size, r.mtime, r.ctime, dup.digest, dup.links,
                            first_value({path_expr}) OVER (
                                PARTITION BY dup.digest
-                               ORDER BY CASE WHEN NOT (({path_expr}) >= ? AND ({path_expr}) < ?) THEN 0
-                                             WHEN dup.links <> 1 OR r.advice NOT IN (?, ?, ?, ?) THEN 1 ELSE 2 END,
+                               ORDER BY CASE WHEN NOT ({on_vol_expr}) THEN 0
+                                             WHEN dup.links <> 1 OR r.advice NOT IN (?, ?, ?, ?) THEN 1
+                                             WHEN r.advice IN (?, ?) THEN 2
+                                             ELSE 3 END,
                                         r.mtime, {path_expr}) AS keep
                     FROM duplicates dup
                     CROSS JOIN files_raw r ON r.id = dup.id
@@ -1743,26 +1830,29 @@ def cleanup_plan(connection, volume, target, cancel, allocation, progress=None):
                     LEFT JOIN strings sw ON sw.id = r.what_id
                     LEFT JOIN strings sr ON sr.id = r.reason_id)
                 SELECT *, 'duplicate' AS action FROM grouped
-                WHERE advice IN (?, ?) AND path <> keep AND path >= ? AND path < ?
-                ORDER BY size DESC, id''', (low, high, *green_vals, *amber_vals, *amber_vals, low, high)).fetchall()
+                WHERE advice IN (?, ?) AND path <> keep AND {vol_range_p}
+                ORDER BY size DESC, id''', (*vol_params, *green_vals, *amber_vals, *amber_vals, *amber_vals, *vol_params)).fetchall()
         else:
-            deletable = connection.execute('''
+            deletable = connection.execute(f'''
                 SELECT f.*, NULL AS keep, 'deletable' AS action FROM files f
-                WHERE f.advice IN (?, ?) AND f.path >= ? AND f.path < ? AND f.size >= ?
-                ORDER BY f.size DESC, f.id''', (*green_vals, low, high, PLAN_MINIMUM)).fetchall()
-            # One kept copy per duplicate group: prefer a copy on another volume, then a protected one, then the oldest.
-            copies = connection.execute('''
+                WHERE f.advice IN (?, ?) AND ((f.path >= ? AND f.path < ?) OR (f.path >= ? AND f.path < ?)) AND f.size >= ?
+                ORDER BY f.size DESC, f.id''', (*green_vals, *vol_params, PLAN_MINIMUM)).fetchall()
+            # One kept copy per duplicate group: other volume, then protected, then amber, then green.
+            on_vol_f = '((f.path >= ? AND f.path < ?) OR (f.path >= ? AND f.path < ?))'
+            copies = connection.execute(f'''
                 WITH grouped AS MATERIALIZED (
                     SELECT f.*, d.digest, d.links,
                            first_value(f.path) OVER (
                                PARTITION BY d.digest
-                               ORDER BY CASE WHEN NOT (f.path >= ? AND f.path < ?) THEN 0
-                                             WHEN d.links <> 1 OR f.advice NOT IN (?, ?, ?, ?) THEN 1 ELSE 2 END,
+                               ORDER BY CASE WHEN NOT ({on_vol_f}) THEN 0
+                                             WHEN d.links <> 1 OR f.advice NOT IN (?, ?, ?, ?) THEN 1
+                                             WHEN f.advice IN (?, ?) THEN 2
+                                             ELSE 3 END,
                                         f.mtime, f.path) AS keep
                     FROM duplicates d JOIN files f ON f.id=d.id)
                 SELECT *, 'duplicate' AS action FROM grouped
-                WHERE advice IN (?, ?) AND path <> keep AND path >= ? AND path < ?
-                ORDER BY size DESC, id''', (low, high, *green_vals, *amber_vals, *amber_vals, low, high)).fetchall()
+                WHERE advice IN (?, ?) AND path <> keep AND {vol_range_p}
+                ORDER BY size DESC, id''', (*vol_params, *green_vals, *amber_vals, *amber_vals, *amber_vals, *vol_params)).fetchall()
     except sqlite3.OperationalError as error:
         if cancel.is_set():
             raise Cancelled from error

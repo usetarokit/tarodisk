@@ -53,9 +53,50 @@ function readBoot(): BootConfig {
   }
 }
 
+export interface AppState {
+  mode: string
+  data: any
+  busy: boolean
+  job: string | null
+  cleaning: string | null
+  measuring: string | null
+  readingHealth: boolean
+  status: string
+  locale: string
+  version: string
+  admin: boolean
+  update: { message: string; buttons: string[]; notes?: string } | null
+  checking: boolean
+  aiProvider: string
+  aiProviders?: [string, string, boolean?][]
+  dialog: any
+  theme: 'system' | 'light' | 'dark' | null
+}
+
+interface BridgeReply {
+  error?: string
+  catalog?: Record<string, string>
+  appearance?: 'system' | 'light' | 'dark'
+  state?: AppState
+  result?: any
+  closing?: boolean
+  busy?: boolean
+}
+
+interface PyWebViewApi {
+  request(name: string, args: Record<string, unknown>): Promise<BridgeReply>
+  window_drag?(hit?: string): Promise<boolean> | boolean
+  window_minimize?(): void
+  window_toggle_maximize?(): Promise<{ maximized?: boolean }> | { maximized?: boolean }
+  window_state?(): Promise<{ maximized?: boolean }> | { maximized?: boolean }
+  window_close?(): void
+}
+
+type PyWebViewWindow = Window & { pywebview?: { api?: PyWebViewApi } }
+
 export const boot: BootConfig = readBoot()
 export const appearance = ref(boot.appearance)
-export const state = shallowRef<any>(null)
+export const state = shallowRef<AppState | null>(null)
 export const error = ref('')
 export const pending = ref(false)
 const messages = shallowRef<Record<string,string>>(boot.strings)
@@ -63,16 +104,28 @@ const messages = shallowRef<Record<string,string>>(boot.strings)
 document.documentElement.lang = boot.locale
 document.documentElement.dataset.theme = boot.resolvedTheme
 
-export function t(key: string, args: Record<string,any> = {}): string {
+function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
+  const locale = state.value?.locale || boot.locale || 'en-US'
+  try {
+    return value.toLocaleString(locale, options)
+  } catch {
+    return value.toLocaleString('en-US', options)
+  }
+}
+
+export function t(key: string, args: Record<string, any> = {}): string {
   const template = messages.value[key] ?? key
-  return template.replace(/\{(\w+)(?::([^}]*))?\}/g, (raw, name, fmt) => {
+  return template.replace(/\{\{|\}\}|\{(\w+)(?::([^}]*))?\}/g, (raw, name, fmt) => {
+    if (raw === '{{') return '{'
+    if (raw === '}}') return '}'
     const value = args[name]
     if (value === undefined) return raw
     if (typeof value !== 'number' || !fmt) return String(value)
     const digits = fmt.match(/\.(\d+)f/)?.[1]
-    return value.toLocaleString('en-US', {
-      useGrouping: fmt.includes(','), minimumFractionDigits: Number(digits ?? 0),
-      maximumFractionDigits: Number(digits ?? 0)
+    return formatNumber(value, {
+      useGrouping: fmt.includes(','),
+      minimumFractionDigits: Number(digits ?? 0),
+      maximumFractionDigits: Number(digits ?? 0),
     })
   })
 }
@@ -85,36 +138,49 @@ export function pretty(bytes: number | null | undefined) {
     value /= 1024
     i++
   }
-  return value.toLocaleString('en-US', { maximumFractionDigits: i ? 2 : 0 }) + ' ' + units[i]
+  return formatNumber(value, { maximumFractionDigits: i ? 2 : 0 }) + ' ' + units[i]
 }
 
-let chain = Promise.resolve()
+let chain: Promise<any> = Promise.resolve()
 let pendingCount = 0
 let reading = false
 let polling = false
-async function call(name: string, args: Record<string,unknown>) {
-  const api = (window as any).pywebview?.api
+let pollError = false
+async function call(name: string, args: Record<string, unknown>) {
+  const api = (window as PyWebViewWindow).pywebview?.api
   if (!api) throw new Error(boot.strings['app.startup_failed'] || 'Startup Failed')
   const reply = await api.request(name, args)
-  if (!reply) return
+  if (!reply) {
+    if (name === 'snapshot' && pollError) {
+      error.value = ''
+      pollError = false
+    }
+    return
+  }
   if (reply.error) throw new Error(reply.error)
   if (reply.catalog) {
     messages.value = reply.catalog
-    document.documentElement.lang = reply.state.locale
+    if (reply.state?.locale) document.documentElement.lang = reply.state.locale
   }
-  if (reply.appearance || reply.state?.theme) appearance.value = reply.appearance || reply.state.theme
+  if (reply.appearance || reply.state?.theme) appearance.value = (reply.appearance || reply.state?.theme) as 'system' | 'light' | 'dark'
   if (reply.state) state.value = reply.state
+  if (name === 'snapshot' && pollError) {
+    error.value = ''
+    pollError = false
+  }
   return reply.result
 }
-export function act(name: string, args: Record<string,unknown> = {}): Promise<any> {
+export function act(name: string, args: Record<string, unknown> = {}): Promise<any> {
   const action = name !== 'snapshot'
   if (action) {
     pendingCount += 1
     pending.value = true
     error.value = ''
+    pollError = false
   }
   chain = chain.then(() => call(name, args)).catch(reason => {
-    error.value = String(reason.message ?? reason)
+    pollError = !action
+    error.value = String(reason?.message ?? reason)
   }).finally(() => {
     if (action) {
       pendingCount = Math.max(0, pendingCount - 1)
@@ -138,19 +204,19 @@ export async function start() {
   void poll()
 }
 export function windowDrag(hit = 'caption') {
-  return (window as any).pywebview?.api?.window_drag?.(hit)
+  return (window as PyWebViewWindow).pywebview?.api?.window_drag?.(hit)
 }
 export function windowMinimize() {
-  return (window as any).pywebview?.api?.window_minimize?.()
+  return (window as PyWebViewWindow).pywebview?.api?.window_minimize?.()
 }
 export async function windowToggleMaximize(): Promise<boolean> {
-  const res = await (window as any).pywebview?.api?.window_toggle_maximize?.()
+  const res = await (window as PyWebViewWindow).pywebview?.api?.window_toggle_maximize?.()
   return Boolean(res?.maximized)
 }
 export async function windowState(): Promise<{ maximized: boolean }> {
-  const res = await (window as any).pywebview?.api?.window_state?.()
+  const res = await (window as PyWebViewWindow).pywebview?.api?.window_state?.()
   return { maximized: Boolean(res?.maximized) }
 }
 export function windowClose() {
-  return (window as any).pywebview?.api?.window_close?.()
+  return (window as PyWebViewWindow).pywebview?.api?.window_close?.()
 }

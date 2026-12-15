@@ -1,4 +1,4 @@
-use crate::classifier::{AdviceCode, Classifier};
+use crate::classifier::AdviceCode;
 use crate::config::PreviewStats;
 use std::collections::HashMap;
 
@@ -68,7 +68,6 @@ pub struct IssueRow {
 
 #[derive(Debug, Clone)]
 pub struct AgeSensitiveEntry {
-    pub path: String,
     pub block: i32,
     pub is_old_tmp: bool,
     pub is_downloads: bool,
@@ -218,12 +217,19 @@ pub fn join_win(dir: &str, name: &str) -> String {
 }
 
 pub fn extended_win(path: &str) -> String {
-    if path.starts_with("\\\\?\\") {
-        path.to_string()
-    } else if let Some(rest) = path.strip_prefix("\\\\") {
+    let normalized;
+    let p = if path.contains('/') {
+        normalized = path.replace('/', "\\");
+        normalized.as_str()
+    } else {
+        path
+    };
+    if p.starts_with("\\\\?\\") {
+        p.to_string()
+    } else if let Some(rest) = p.strip_prefix("\\\\") {
         format!("\\\\?\\UNC\\{}", rest)
     } else {
-        format!("\\\\?\\{}", path)
+        format!("\\\\?\\{}", p)
     }
 }
 
@@ -276,15 +282,6 @@ pub fn filetime_to_ns(ft: u64) -> i64 {
     } else {
         0
     }
-}
-
-pub fn age_sensitive_flag(classifier: &Classifier, info: &crate::classifier::FolderInfo, lower: &str, ext: &str) -> (bool, bool, bool) {
-    let kind_code = crate::classifier::ext_kind(ext);
-    let is_old_tmp = ext == ".tmp" || ext == ".temp" || lower.starts_with("~$");
-    let is_dl = info.roots.personal.as_ref().map(|p| p.key.as_ref()) == Some("downloads")
-        && (kind_code == "installer" || kind_code == "archive");
-    let _ = classifier;
-    (is_old_tmp || is_dl, is_old_tmp, is_dl)
 }
 
 pub fn to_wide_null(s: &str) -> Vec<u16> {

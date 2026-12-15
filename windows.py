@@ -5,14 +5,57 @@ import os
 import subprocess
 import uuid
 from ctypes import wintypes as wt
+from functools import cache
 
 from i18n import t
+
+
+@cache
+def _win32():
+    kernel = ct.WinDLL('kernel32', use_last_error=True)
+    kernel.GetUserDefaultUILanguage.argtypes = ()
+    kernel.GetUserDefaultUILanguage.restype = wt.WORD
+    kernel.LCIDToLocaleName.argtypes = (wt.DWORD, wt.LPWSTR, ct.c_int, wt.DWORD)
+    kernel.LCIDToLocaleName.restype = ct.c_int
+    kernel.GetUserDefaultLocaleName.argtypes = (wt.LPWSTR, ct.c_int)
+    kernel.GetUserDefaultLocaleName.restype = ct.c_int
+    kernel.GetCompressedFileSizeW.argtypes = (wt.LPCWSTR, ct.POINTER(wt.DWORD))
+    kernel.GetCompressedFileSizeW.restype = wt.DWORD
+
+    user = ct.WinDLL('user32', use_last_error=True)
+    user.AllowSetForegroundWindow.argtypes = (wt.DWORD,)
+    user.AllowSetForegroundWindow.restype = wt.BOOL
+
+    shell = ct.WinDLL('shell32', use_last_error=True)
+    shell.SHGetKnownFolderPath.argtypes = (ct.c_void_p, wt.DWORD, wt.HANDLE, ct.POINTER(ct.c_wchar_p))
+    shell.SHGetKnownFolderPath.restype = ct.c_long
+    shell.ILCreateFromPathW.argtypes = (wt.LPCWSTR,)
+    shell.ILCreateFromPathW.restype = ct.c_void_p
+    shell.SHOpenFolderAndSelectItems.argtypes = (ct.c_void_p, wt.UINT, ct.c_void_p, wt.DWORD)
+    shell.SHOpenFolderAndSelectItems.restype = ct.c_long
+    shell.ILFree.argtypes = (ct.c_void_p,)
+    shell.ILFree.restype = None
+    shell.SHCreateItemFromParsingName.argtypes = (wt.LPCWSTR, ct.c_void_p, ct.c_void_p, ct.POINTER(ct.c_void_p))
+    shell.SHCreateItemFromParsingName.restype = ct.c_long
+
+    ole = ct.WinDLL('ole32', use_last_error=True)
+    ole.CoTaskMemFree.argtypes = (ct.c_void_p,)
+    ole.CoTaskMemFree.restype = None
+    ole.CoInitialize.argtypes = (ct.c_void_p,)
+    ole.CoInitialize.restype = ct.c_long
+    ole.CoUninitialize.argtypes = ()
+    ole.CoUninitialize.restype = None
+    ole.CoInitializeEx.argtypes = (ct.c_void_p, wt.DWORD)
+    ole.CoInitializeEx.restype = ct.c_long
+    ole.CoCreateInstance.argtypes = (ct.c_void_p, ct.c_void_p, wt.DWORD, ct.c_void_p, ct.POINTER(ct.c_void_p))
+    ole.CoCreateInstance.restype = ct.c_long
+    return kernel, user, shell, ole
 
 
 def ui_language():
     """Return the user's Windows UI display language as a BCP-47 tag (e.g. 'zh-TW', 'en-US')."""
     try:
-        kernel = ct.windll.kernel32
+        kernel, _, _, _ = _win32()
         lang_id = kernel.GetUserDefaultUILanguage()
         buffer = ct.create_unicode_buffer(85)
         if kernel.LCIDToLocaleName(wt.DWORD(lang_id), buffer, len(buffer), 0) > 0 and buffer.value:
@@ -20,8 +63,9 @@ def ui_language():
     except (AttributeError, OSError):
         pass
     try:
+        kernel, _, _, _ = _win32()
         buffer = ct.create_unicode_buffer(85)
-        if ct.windll.kernel32.GetUserDefaultLocaleName(buffer, len(buffer)) > 0 and buffer.value:
+        if kernel.GetUserDefaultLocaleName(buffer, len(buffer)) > 0 and buffer.value:
             return buffer.value
     except (AttributeError, OSError):
         pass
@@ -85,11 +129,12 @@ def volume_label(root):
 
 def _known_folder(folder_guid, fallback):
     try:
+        _, _, shell, ole = _win32()
         pointer = ct.c_wchar_p()
         folder_id = guid(folder_guid)
-        if ct.windll.shell32.SHGetKnownFolderPath(ct.byref(folder_id), 0, None, ct.byref(pointer)) == 0:
+        if shell.SHGetKnownFolderPath(ct.byref(folder_id), 0, None, ct.byref(pointer)) == 0:
             path = pointer.value
-            ct.windll.ole32.CoTaskMemFree(pointer)
+            ole.CoTaskMemFree(pointer)
             return path
     except (AttributeError, OSError):
         pass
@@ -363,7 +408,8 @@ def download_folders():
 def allow_foreground():
     """Grant foreground focus permission so Explorer or launched tools open in front of TaroDisk."""
     try:
-        ct.windll.user32.AllowSetForegroundWindow(0xFFFFFFFF)
+        _, user, _, _ = _win32()
+        user.AllowSetForegroundWindow(0xFFFFFFFF)
     except (AttributeError, OSError):
         pass
 
@@ -384,21 +430,17 @@ def reveal(path, directory=False):
         return
     # Ask the shell directly. Passing "/select,<path>" to explorer.exe breaks on paths with spaces:
     # the argument gets quoted as a whole, Explorer ignores it and opens its default folder instead.
-    shell32 = ct.windll.shell32
-    shell32.ILCreateFromPathW.restype = ct.c_void_p
-    shell32.ILCreateFromPathW.argtypes = [ct.c_wchar_p]
-    shell32.SHOpenFolderAndSelectItems.argtypes = [ct.c_void_p, ct.c_uint, ct.c_void_p, ct.c_ulong]
-    shell32.ILFree.argtypes = [ct.c_void_p]
+    _, _, shell32, ole = _win32()
     item = shell32.ILCreateFromPathW(path)
     if item:
         coinit = None
         try:
-            coinit = ct.windll.ole32.CoInitialize(None)
+            coinit = ole.CoInitialize(None)
             if shell32.SHOpenFolderAndSelectItems(item, 0, None, 0) == 0:
                 return
         finally:
             if coinit in (0, 1):
-                ct.windll.ole32.CoUninitialize()
+                ole.CoUninitialize()
             shell32.ILFree(item)
     sys_root = os.environ.get('SystemRoot') or os.environ.get('WINDIR') or r'C:\Windows'
     explorer = os.path.join(sys_root, 'explorer.exe')
@@ -421,14 +463,17 @@ def check(code):
 
 def on_disk(path):
     """Report stored bytes for compressed and sparse files, logical bytes otherwise."""
-    kernel = ct.WinDLL('kernel32', use_last_error=True)
-    read_size = kernel.GetCompressedFileSizeW
-    read_size.argtypes = (wt.LPCWSTR, ct.POINTER(wt.DWORD))
-    read_size.restype = wt.DWORD
+    kernel, _, _, _ = _win32()
     high = wt.DWORD()
-    full_path = path if path.startswith('\\\\?\\') else '\\\\?\\' + path
+    abs_path = os.path.abspath(path)
+    if abs_path.startswith('\\\\?\\'):
+        full_path = abs_path
+    elif abs_path.startswith('\\\\'):
+        full_path = '\\\\?\\UNC\\' + abs_path[2:]
+    else:
+        full_path = '\\\\?\\' + abs_path
     ct.set_last_error(0)
-    low = read_size(full_path, ct.byref(high))
+    low = kernel.GetCompressedFileSizeW(full_path, ct.byref(high))
     if low == 0xffffffff and ct.get_last_error():
         raise ct.WinError(ct.get_last_error())
     return (high.value << 32) | low
@@ -436,8 +481,7 @@ def on_disk(path):
 
 def recycle(path, hwnd):
     """Ask Windows Shell to recycle one file with its native confirmation UI."""
-    ole = ct.windll.ole32
-    shell = ct.windll.shell32
+    _, _, shell, ole = _win32()
     check(ole.CoInitializeEx(None, 2))  # COINIT_APARTMENTTHREADED
     operation = ct.c_void_p()
     item = ct.c_void_p()

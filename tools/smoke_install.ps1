@@ -71,4 +71,8 @@ $wv2Keys = @(
 $hasWebView2 = $wv2Keys | Where-Object { (Get-ItemProperty -LiteralPath $_ -ErrorAction SilentlyContinue).pv } | Select-Object -First 1
 if ($hasWebView2) {
     Invoke-Package $app @('--web-smoke-test')
+} elseif ($env:GITHUB_ACTIONS -eq 'true') {
+    throw 'WebView2 Runtime is missing on the CI runner.'
+} else {
+    Write-Warning 'WebView2 Runtime not detected locally; skipping --web-smoke-test.'
 }

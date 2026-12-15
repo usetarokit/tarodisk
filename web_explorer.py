@@ -1,6 +1,7 @@
 """Serialize the scan controller's current view and dispatch its browser actions."""
 
 import re
+import sqlite3
 from pathlib import Path
 
 import askai
@@ -182,7 +183,10 @@ def crumbs(app, view):
             found.append((folder, Path(folder).name or folder))
             if connection is None:
                 break
-            row = connection.execute('SELECT parent FROM folders WHERE path=?', (folder,)).fetchone()
+            try:
+                row = connection.execute('SELECT parent FROM folders WHERE path=?', (folder,)).fetchone()
+            except sqlite3.Error:
+                break
             folder = row['parent'] if row is not None else None
         return [{'label': t('breadcrumb.all_drives'), 'id': view.target(jump, None)}] + [
             {'label': label, 'id': view.target(jump, path)} for path, label in reversed(found)
@@ -277,7 +281,7 @@ def snapshot(app):
     verdicts, models = verdict_filter_options(), model_filter_options()
     model_count = len(app.model_checked)
     return {
-        **base, 'revision': revision, 'tableKey': list(app.rows), 'subtitle': app.subtitle.cget('text'),
+        **base, 'revision': revision, 'tableKey': list(app.rows)[:1], 'subtitle': app.subtitle.cget('text'),
         'focusedRow': focus if focus in app.rows else None,
         'columns': [{'key': key, 'label': re.sub(r' [▲▼]$', '', table.heading(key, 'text'))} for key in keys],
         'rows': [display_row(app, iid, row, keys) for iid, row in app.rows.items()],

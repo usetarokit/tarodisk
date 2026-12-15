@@ -410,3 +410,117 @@ class NativeScannerTests(unittest.TestCase):
             )
             self.assertEqual(len(py_items), 17)
             self.assertEqual(norm(rs_items), norm(py_items))
+
+    def test_filetype_folder_kind_and_project_marker_parity(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'parity_root'
+            files_root = root / 'files_area'
+            proj_root = root / 'projects_area'
+
+            sample_paths = [
+                # FILE_TYPES coverage
+                files_root / 'a' / 'pak0.ucas',
+                files_root / 'a' / 'clip.mkv',
+                files_root / 'a' / 'photo.cr2',
+                files_root / 'a' / 'song.flac',
+                files_root / 'a' / 'bundle.zst',
+                files_root / 'a' / 'app.msixbundle',
+                files_root / 'a' / 'vm.qcow2',
+                files_root / 'a' / 'backup.tib',
+                files_root / 'a' / 'data.mdb',
+                files_root / 'a' / 'book.epub',
+                files_root / 'a' / 'main.rs',
+                files_root / 'a' / 'lib.rmeta',
+                files_root / 'a' / 'net.onnx',
+                files_root / 'a' / 'trace.etl',
+                # KIND_ONLY_EXT coverage
+                files_root / 'k' / 'sys.evtx',
+                files_root / 'k' / 'ext.vsix',
+                files_root / 'k' / 'app.asar',
+                files_root / 'k' / 'res.mun',
+                files_root / 'k' / 'ui.woff2',
+                files_root / 'k' / 'weights.onemodel',
+                files_root / 'k' / 'state.db-wal',
+                files_root / 'k' / 'mod.mjs',
+                files_root / 'k' / 'prev.old',
+                # OTHER_FOLDER_KINDS extensionless blobs
+                files_root / 'Code Cache' / 'blob0',
+                files_root / 'GPUCache' / 'blob1',
+                files_root / 'Service Worker' / 'blob2',
+                files_root / 'ShaderCache' / 'blob3',
+                files_root / 'DawnCache' / 'blob4',
+                files_root / 'GRShaderCache' / 'blob5',
+                files_root / 'IndexedDB' / 'blob6',
+                files_root / 'Local Storage' / 'blob7',
+                files_root / 'Session Storage' / 'blob8',
+                files_root / 'WinSxS' / 'blob9',
+                files_root / 'DriverStore' / 'blob10',
+                files_root / 'System32' / 'blob11',
+            ]
+            for fpath in sample_paths:
+                fpath.parent.mkdir(parents=True, exist_ok=True)
+                fpath.write_bytes(b'data')
+
+            i18n.init('en')
+            py_db = Path(tmp) / 'py-kinds.sqlite'
+            rs_db = Path(tmp) / 'rs-kinds.sqlite'
+            engine.scan_to_file(py_db, [files_root], threading.Event(), lambda *_: None, fast=False, force_python=True)
+            engine.scan_to_file(rs_db, [files_root], threading.Event(), lambda *_: None, fast=False, force_python=False)
+
+            with closing(sqlite3.connect(py_db)) as cp, closing(sqlite3.connect(rs_db)) as cr:
+                py_rows = cp.execute('SELECT path, ext, kind, what, advice, reason FROM files ORDER BY path').fetchall()
+                rs_rows = cr.execute('SELECT path, ext, kind, what, advice, reason FROM files ORDER BY path').fetchall()
+                self.assertEqual(len(py_rows), len(sample_paths))
+                self.assertEqual(py_rows, rs_rows)
+
+            # Additional project markers parity
+            def add_artifact(folder, file_rel, marker_rel=None):
+                p = folder / file_rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_bytes(b'x' * 64)
+                if marker_rel:
+                    m = folder / marker_rel
+                    m.parent.mkdir(parents=True, exist_ok=True)
+                    m.write_text('marker', encoding='utf-8')
+
+            maven_p = proj_root / 'maven-app'
+            add_artifact(maven_p, Path('target') / 'app.jar', 'pom.xml')
+
+            dotnet_p = proj_root / 'dotnet-app'
+            add_artifact(dotnet_p, Path('bin') / 'App.dll', 'App.csproj')
+            add_artifact(dotnet_p, Path('obj') / 'App.obj')
+
+            vs_p = proj_root / 'vs-app'
+            add_artifact(vs_p, Path('.vs') / 'v17' / 'suo', 'App.sln')
+
+            gradle_p = proj_root / 'gradle-app'
+            add_artifact(gradle_p, Path('.gradle') / 'cache.bin', 'build.gradle.kts')
+            add_artifact(gradle_p, Path('build') / 'out.jar')
+
+            flutter_p = proj_root / 'flutter-app'
+            add_artifact(flutter_p, Path('.dart_tool') / 'package_config.json', 'pubspec.yaml')
+            add_artifact(flutter_p, Path('build') / 'app.apk')
+
+            tf_p = proj_root / 'tf-infra'
+            add_artifact(tf_p, Path('.terraform') / 'provider.bin', 'main.tf')
+
+            py_tools_p = proj_root / 'py-tools'
+            for name in ('.pytest_cache', '.mypy_cache', '.ruff_cache', '.tox', '.nox', '.hypothesis', '.ipynb_checkpoints'):
+                add_artifact(py_tools_p, Path(name) / 'data.bin')
+
+            js_fw_p = proj_root / 'js-fw'
+            add_artifact(js_fw_p, Path('.svelte-kit') / 'out.js', 'package.json')
+            for name in ('.turbo', '.parcel-cache', '.angular', '.nuxt'):
+                add_artifact(js_fw_p, Path(name) / 'out.js')
+
+            cancel = threading.Event()
+            py_items, rs_items = [], []
+            projects.find(str(proj_root), cancel, py_items.append, lambda *_: None, force_python=True)
+            projects.find(str(proj_root), cancel, rs_items.append, lambda *_: None, force_python=False)
+
+            norm = lambda items: sorted(
+                (a.path, a.project, a.stack, a.label, a.size, a.files, a.idle_days, a.rebuild, a.heavy)
+                for a in items
+            )
+            self.assertEqual(len(py_items), 21)
+            self.assertEqual(norm(rs_items), norm(py_items))

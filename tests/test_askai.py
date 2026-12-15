@@ -38,17 +38,16 @@ class AskAiTests(unittest.TestCase):
         with patch.dict(os.environ, {'USERPROFILE': r'C:\Users\Alex'}, clear=False), \
                 patch.object(os.path, 'expanduser', return_value=r'C:\Users\Alex'):
             prompt = askai.build_prompt(
-                'content.bin',
+                r'Alex C:\Users\Alex\file.bin',
                 r'C:\Users\Alex\AppData\Local\Temp\content.bin',
                 '737.7 MB',
                 what=i18n.t('cleaners.target.delivery_opt.name'),
                 advice='Deletable',
-                reason='Peer-to-peer cache',
+                reason=r'Found in \\?\C:\Users\Alex\AppData\Local\Temp and \\SERVER\Users\Alex\share',
             )
-        self.assertIn('content.bin', prompt)
         self.assertIn('%USERPROFILE%', prompt)
-        self.assertNotIn('Alex', prompt)
-        self.assertIn('Peer-to-peer cache', prompt)
+        self.assertNotIn(r'\Alex', prompt)
+        self.assertNotIn(r'\alex', prompt.lower())
 
         self.assertEqual(askai.provider_url('gemini', prompt), 'https://gemini.google.com/app')
         self.assertTrue(askai.provider_url('chatgpt', prompt).startswith('https://chatgpt.com/?q='))
@@ -137,7 +136,7 @@ class AskAiTests(unittest.TestCase):
         projects_page = SimpleNamespace(
             busy=False,
             events=empty_events,
-            found={'p1': SimpleNamespace(path=r'D:\proj\node_modules', size=2048, kind='Node')},
+            found={'p1': SimpleNamespace(path=r'D:\proj\node_modules', size=2048, label='Node dependencies', stack='Node.js')},
             detail=SimpleNamespace(cget=lambda _: 'Old deps'),
             tree=Mock(),
         )

@@ -59,9 +59,19 @@ class ListingTests(unittest.TestCase):
     def test_shared_and_system_folders_are_never_one_programs_folder(self):
         blocked = ({apps.normal('C:\\Program Files'), apps.normal('C:\\ProgramData')}, {apps.normal('C:\\Windows')})
         for folder in ('C:\\', 'D:\\', 'C:\\Program Files', 'C:\\Windows\\System32', 'C:\\ProgramData',
-                       'C:\\ProgramData\\Package Cache\\{1}', 'C:\\Windows\\Installer\\x'):
+                       'C:\\ProgramData\\Package Cache\\{1}', 'C:\\Windows\\Installer\\x', 'C:\\'):
             self.assertFalse(apps.acceptable(folder, blocked), folder)
+        # Ancestors that contain protected folders (e.g. C:\Users holding C:\Users\Alice) are also rejected.
+        home_blocked = ({apps.normal(r'C:\Users\Alice\Desktop')}, set())
+        self.assertFalse(apps.acceptable(r'C:\Users', home_blocked))
+        self.assertFalse(apps.acceptable(r'C:\Users\Alice', home_blocked))
         self.assertTrue(apps.acceptable('C:\\Program Files\\7-Zip', blocked))
+
+    def test_launch_rejects_unanchored_relative_unc_and_uri_commands(self):
+        self.assertEqual(apps.launch('unins000.exe'), 'missing')
+        self.assertEqual(apps.launch(r'\\server\share\uninstall.exe'), 'missing')
+        self.assertEqual(apps.launch('ms-settings:appsfeatures'), 'missing')
+        self.assertEqual(apps.launch('https://example.com/remove'), 'missing')
 
     def test_folder_comes_from_the_icon_when_install_location_is_missing(self):
         blocked = ({apps.normal('C:\\Program Files')}, {apps.normal('C:\\Windows')})

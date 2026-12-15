@@ -15,20 +15,26 @@ const props = withDefaults(defineProps<{
 
 const emit = defineEmits<{ ask: [provider: string] }>()
 
-const providers = [
+const fallbackProviders = [
   { id: 'chatgpt', label: 'ChatGPT', hint: false },
   { id: 'gemini', label: 'Gemini', hint: true },
   { id: 'perplexity', label: 'Perplexity', hint: false },
   { id: 'google', label: 'Google', hint: false },
 ]
 
+const providers = computed(() => {
+  const raw = state.value?.aiProviders
+  if (!Array.isArray(raw) || !raw.length) return fallbackProviders
+  return raw.map(([id, label, prefill]) => ({ id, label, hint: prefill === false }))
+})
+
 const open = ref(false)
 const wrap = ref<HTMLElement>()
 const activeProvider = computed(() => {
   const current = state.value?.aiProvider
-  return providers.some(item => item.id === current) ? String(current) : 'chatgpt'
+  return providers.value.some(item => item.id === current) ? String(current) : (providers.value[0]?.id ?? 'chatgpt')
 })
-const activeLabel = computed(() => providers.find(item => item.id === activeProvider.value)?.label ?? 'ChatGPT')
+const activeLabel = computed(() => providers.value.find(item => item.id === activeProvider.value)?.label ?? 'ChatGPT')
 
 function run(provider: string) {
   if (props.disabled) return

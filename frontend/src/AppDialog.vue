@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import { CircleAlert, CircleCheck, FolderOpen, FolderPlus, Info, TriangleAlert, X } from 'lucide-vue-next'
 import { act, pending, pretty, t } from './bridge'
 
@@ -31,19 +31,64 @@ type Dialog = {
 
 // Python owns the dialog: every answer goes back to it, and the next snapshot shows what is left.
 const props = defineProps<{ dialog: Dialog | null }>()
+const dialogEl = ref<HTMLElement>()
 const cancelEl = ref<HTMLButtonElement>()
 const closeEl = ref<HTMLButtonElement>()
 const ticks = ref<boolean[]>([])
 const tab = ref(0)
 
-watch(() => props.dialog?.id, async id => {
+watch(() => props.dialog?.id, id => {
   if (!id || !props.dialog) return
   ticks.value = (props.dialog.items ?? []).map(item => item.checked)
   tab.value = props.dialog.selected ?? 0
+}, { immediate: true })
+
+watch([() => props.dialog?.id, pending], async ([id, busy]) => {
+  if (!id || busy || !props.dialog) return
   await nextTick()
   // Cancel is the safe default for a question; Close for everything else.
   ;(cancelEl.value ?? closeEl.value)?.focus()
 }, { immediate: true })
+
+function focusables() {
+  const root = dialogEl.value
+  if (!root) return []
+  return Array.from(root.querySelectorAll<HTMLElement>(
+    'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), a[href], [tabindex]:not([tabindex="-1"])',
+  )).filter(el => el.offsetParent !== null)
+}
+
+function onDialogKeydown(event: KeyboardEvent) {
+  if (!props.dialog) return
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    event.stopPropagation()
+    answer(false)
+    return
+  }
+  if (event.key !== 'Tab') return
+  const list = focusables()
+  if (!list.length) {
+    event.preventDefault()
+    return
+  }
+  const active = document.activeElement as HTMLElement | null
+  const idx = active ? list.indexOf(active) : -1
+  const next = event.shiftKey
+    ? (idx <= 0 ? list.length - 1 : idx - 1)
+    : (idx === -1 || idx === list.length - 1 ? 0 : idx + 1)
+  event.preventDefault()
+  list[next]?.focus()
+}
+
+watch(() => Boolean(props.dialog), open => {
+  document.removeEventListener('keydown', onDialogKeydown, true)
+  if (open) document.addEventListener('keydown', onDialogKeydown, true)
+}, { immediate: true })
+
+onUnmounted(() => {
+  document.removeEventListener('keydown', onDialogKeydown, true)
+})
 
 const picked = computed(() => ticks.value.flatMap((on, index) => on ? [index] : []))
 const chooseLabel = computed(() => {
@@ -69,7 +114,7 @@ function extra(key: string, value?: unknown) {
 <template>
   <Transition name="dialog-fade">
     <div v-if="dialog" class="dialog-backdrop" @keydown.esc.stop="answer(false)">
-      <section class="dialog panel" role="dialog" aria-modal="true" :aria-labelledby="`dialog-${dialog.id}`"
+      <section ref="dialogEl" class="dialog panel" role="dialog" aria-modal="true" :aria-labelledby="`dialog-${dialog.id}`"
         :class="[dialog.kind, { wide: dialog.kind === 'guide' }]">
         <p class="dialog-title muted">{{ dialog.title }}</p>
         <h2 :id="`dialog-${dialog.id}`">
