@@ -709,6 +709,7 @@ class App:
         self.model_checked = set()  # paths ticked for removal; only unused models can be ticked
         self.model_cleanup = False
         self.model_summary = None
+        self.model_audit_time = None
         saved_settings = i18n.read_settings()
         self.verdict_filter = tk.StringVar(value=t('filter.all'))
         self.large_threshold = tk.StringVar(value=str(saved_settings.get('large_threshold_gb', '0.5')))
@@ -1868,7 +1869,9 @@ class App:
             self.page = 0
         elif job == 'models' and event == 'done':
             self.model_summary = value
-            self.save_model_audit(time.time())
+            self.model_audit_time = time.time()
+            self.save_model_audit()
+            self.page_count = (None, None)
             self.status.set(t('status.models_done', models=value[0], workflows=value[1], missing=value[2], skipped=value[3]))
             self.page = 0
         elif job == 'cleanup' and event == 'done' and self.model_cleanup:
@@ -2123,8 +2126,15 @@ class App:
             meta = json.loads((self.index_directory / 'model-audit.json').read_text(encoding='utf-8'))
             self.model_summary = (*meta['summary'], [])
             self.model_roots, self.workflow_roots = meta.get('models', []), meta.get('workflows', [])
+            when = meta.get('time')
+            if isinstance(when, (int, float)):
+                self.model_audit_time = when
         except (OSError, ValueError, KeyError, TypeError):
             pass
+
+    def model_audit_stale(self):
+        return (self.model_summary is not None and self.scan_date is not None
+                and (self.model_audit_time is None or self.scan_date / 1e9 > self.model_audit_time))
 
     def update_cards(self):
         if self.result_db is None:
@@ -2387,9 +2397,9 @@ class App:
             for advice, (color, background) in VERDICT_COLORS.items():
                 tk.Label(self.criteria, text=f' ● {verdict.label(advice)} ', fg=color, bg=background, font=(font, 8, 'bold')).pack(side='left', padx=(6, 0))
         if mode == 'models':
-            button(self.criteria, t('btn.model_scope'), self.model_scope, True).pack(side='left', padx=(0, 6))
-            self.model_rescan_button = button(self.criteria, t('comfy.rescan'), self.rescan_models)
+            self.model_rescan_button = button(self.criteria, t('comfy.rescan'), self.rescan_models, True)
             self.model_rescan_button.pack(side='left', padx=(0, 6))
+            button(self.criteria, t('btn.model_scope'), self.model_scope).pack(side='left', padx=(0, 6))
             select = ttk.Combobox(self.criteria, textvariable=self.model_filter, state='readonly', width=18,
                                   values=[label for _, label in model_filter_options()])
             select.pack(side='left')
@@ -2489,7 +2499,8 @@ class App:
                 values.append(search)
             return columns, query + ' ORDER BY path', values
         if mode == 'models':
-            columns = [('name', t('col.model_name'), 270), ('status', t('col.ref_status'), 150), ('size', t('col.size'), 110),
+            columns = [('name', t('col.model_name'), 270), ('model_kind', t('kind.by_kind'), 210),
+                       ('status', t('col.ref_status'), 150), ('size', t('col.size'), 110),
                        ('refs', t('col.refs'), 80), ('path', t('col.folder'), 320)]
             status_code = {lbl: c for c, lbl in model_filter_options()}.get(self.model_filter.get(), 'all')
             if status_code != 'all':
@@ -2687,6 +2698,8 @@ class App:
         return base + self.where_sql(where) + f' ORDER BY {prefix}{expr} {"DESC" if descending else "ASC"}, {tie}'
 
     def sort_by(self, key):
+        if key == 'model_kind':
+            return
         old_key, old_direction = self.sort
         desc_default = key in ('size', 'count', 'mtime', 'reclaim', 'share', 'disk_total', 'disk_used', 'disk_free', 'disk_pct')
         self.sort = (key, not old_direction if old_key == key else desc_default)
@@ -2814,6 +2827,8 @@ class App:
         elif self.mode == 'models' and self.model_summary:
             models, workflows, missing, skipped, _ = self.model_summary
             subtitle = t('subtitle.models', models=models, workflows=workflows, missing=missing, skipped=skipped)
+            if devpages.web_dialogs is None and self.model_audit_stale():
+                subtitle = t('comfy.rescan_needed') + '\n' + subtitle
         self.subtitle.configure(text=subtitle)
         connection = self.models_db if self.mode == 'models' else self.result_db
         for widget in (self.compare_button, self.export_button):
@@ -3445,7 +3460,7 @@ class App:
         right_aligned = {'size', 'count', 'reclaim', 'disk_total', 'disk_used', 'disk_free'}
         for key, label, width in columns:
             arrow = (' ▼' if self.sort[1] else ' ▲') if key == self.sort[0] and self.mode != 'issues' else ''
-            command = (lambda field=key: self.sort_by(field)) if self.mode != 'issues' else ''
+            command = (lambda field=key: self.sort_by(field)) if self.mode != 'issues' and key != 'model_kind' else ''
             self.table.heading(key, text=label + arrow, anchor='w', command=command)
             self.table.column(key, width=px(self.root, width), minwidth=px(self.root, 60),
                               stretch=key in {'path', 'folder', 'reason'},
@@ -3467,6 +3482,8 @@ class App:
                     values.append(self.formatted(key, val))
                 elif key == 'path' and is_drive_overview:
                     values.append(self.drive_display_name(row['path']))
+                elif key == 'model_kind':
+                    values.append(comfy.category_label(row))
                 else:
                     values.append(self.formatted(key, row[key]))
             if self.mode == 'models':
@@ -4060,6 +4077,7 @@ class App:
         if self.model_summary:
             self.model_summary = (self.model_summary[0] - len(ids), *self.model_summary[1:])
             self.save_model_audit()
+        self.page_count = (None, None)
 
     def forget_ai_models(self, paths):
         """Take removed files out of the AI model list and its saved search."""
@@ -4074,16 +4092,11 @@ class App:
                 aimodels.mark_duplicates(kept)
                 aipage.AiModels.save_inventory(kept, partial=devpages.cache_partial('aimodels'), when=when)
 
-    def save_model_audit(self, when=None):
+    def save_model_audit(self):
         record = self.index_directory / 'model-audit.json'
         try:
-            if when is None:
-                when = json.loads(record.read_text(encoding='utf-8'))['time']
-        except (OSError, ValueError, KeyError, TypeError):
-            when = time.time()
-        try:
             record.write_text(json.dumps(
-                {'time': when, 'summary': list(self.model_summary[:4]), 'models': self.model_roots,
+                {'time': self.model_audit_time, 'summary': list(self.model_summary[:4]), 'models': self.model_roots,
                  'workflows': self.workflow_roots}, ensure_ascii=False), encoding='utf-8')
         except OSError:
             pass
@@ -4184,7 +4197,7 @@ class App:
         if not path:
             return
         columns, sql, values = self.query()
-        columns = [(key, label, width) for key, label, width in columns if key != 'share']
+        columns = [(key, label, width) for key, label, width in columns if key not in ('share', 'model_kind')]
         keys = [key for key, _, _ in columns]
         disk_path = self.models_database if self.mode == 'models' else self.database
         extras = ['path', 'reason'] if 'advice' in keys else []
@@ -4460,7 +4473,8 @@ class App:
         button(footer, t('dialog.detect_comfy'), discover).pack(side='left', padx=(0, 6))
         if self.model_summary and self.model_summary[4]:
             button(footer, t('dialog.last_skipped'), lambda: self.text_dialog(
-                t('dialog.workflow_skipped_title'), '\n\n'.join(f'{path}\n{reason}' for path, reason in self.model_summary[4]), dialog)).pack(side='left')
+                t('dialog.workflow_skipped_title'), '\n\n'.join(
+                    issue.description() for issue in self.model_summary[4]), dialog)).pack(side='left')
         dialog.bind('<Escape>', lambda _: dialog.destroy())
         dialog.grab_set()
 
@@ -4535,7 +4549,7 @@ class App:
         def skipped(_dialog, _value):
             if self.model_summary and self.model_summary[4]:
                 self.text_dialog(t('dialog.workflow_skipped_title'),
-                                 '\n\n'.join(f'{path}\n{reason}' for path, reason in self.model_summary[4]), self.root)
+                                 '\n\n'.join(issue.description() for issue in self.model_summary[4]), self.root)
 
         def run(dialog):
             models, workflows = paths(dialog, 'models'), paths(dialog, 'workflows')

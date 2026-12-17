@@ -7,8 +7,11 @@ import stat
 import struct
 import zlib
 from collections import defaultdict
-from pathlib import Path
+from dataclasses import dataclass
+from functools import partial
+from pathlib import Path, PureWindowsPath
 
+import modelmap
 from engine import Cancelled, checked_stat, normal, within
 from i18n import t
 
@@ -50,6 +53,29 @@ SCHEMA = '''CREATE TABLE IF NOT EXISTS models (
     id INTEGER PRIMARY KEY, path TEXT, name TEXT, status TEXT, size INTEGER,
     refs INTEGER, workflows TEXT, newer TEXT, reason TEXT
 );'''
+
+
+@dataclass(frozen=True)
+class AuditIssue:
+    path: str
+    error: str
+    workflow: bool
+
+    def description(self):
+        if self.workflow:
+            label = t('comfy.issue.workflow')
+        else:
+            path = PureWindowsPath(self.path)
+            # A skipped category folder is itself the clue.
+            hint = path if path.suffix.lower() in MODEL_EXT else path / '_'
+            label = modelmap.comfy_label(path.name, str(hint))
+        return f'[{label}] {self.path}\n{self.error}'
+
+
+def category_label(row):
+    # For missing models the stored path points to the workflow. Use the reference itself as the clue.
+    path = row['name'] if normalize_status(row['status']) == STATUS_MISSING else row['path']
+    return modelmap.comfy_label(PureWindowsPath(row['name']).name, path)
 
 
 CATEGORY_FOLDERS = {
@@ -289,11 +315,11 @@ def audit(connection, model_roots, workflow_roots, cancel):
     issues = 0
     examples = []
 
-    def issue(path, error):
+    def issue(path, error, *, workflow=False):
         nonlocal issues
         issues += 1
         if len(examples) < 200:
-            examples.append((path, str(error)))
+            examples.append(AuditIssue(path, str(error), workflow))
 
     excluded = {'.git', 'node_modules', '.venv', '__pycache__'}
     model_index = defaultdict(set)
@@ -350,7 +376,8 @@ def audit(connection, model_roots, workflow_roots, cancel):
 
     direct, ambiguous, missing = defaultdict(set), defaultdict(set), defaultdict(set)
     workflow_count = 0
-    for path, meta in candidates(workflow_roots, {'.json', '.png'}, excluded | {'models'}, cancel, issue):
+    workflow_issue = partial(issue, workflow=True)
+    for path, meta in candidates(workflow_roots, {'.json', '.png'}, excluded | {'models'}, cancel, workflow_issue):
         try:
             checked_stat(path, parents=True)
             with open(path, 'rb') as stream:
@@ -370,7 +397,7 @@ def audit(connection, model_roots, workflow_roots, cancel):
             if recognized:
                 workflow_count += 1
         except (OSError, ValueError, UnicodeError, struct.error, IndexError, zlib.error, RecursionError) as error:
-            issue(path, error)
+            workflow_issue(path, error)
             continue
         for key in keys:
             names = model_index.get(key.rsplit('/', 1)[-1], ())

@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
-  ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronLeft, ChevronRight,
+  ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, CircleAlert,
   Copy, Database, Download, File, Files, Folder, FolderOpen, HardDrive,
-  ListFilter, Play, Search, ShieldCheck, Square, Trash2, X, Zap,
+  ListFilter, Play, RefreshCw, Search, ShieldCheck, Square, Trash2, X, Zap,
 } from 'lucide-vue-next'
 import AskAiButton from './AskAiButton.vue'
 import { act, pretty, t } from './bridge'
@@ -483,10 +483,12 @@ function rowStyle(row: Row) {
         <button class="btn primary" type="submit" :disabled="working || !data.scanReady">{{ t('btn.make_plan') }}</button>
       </form>
       <div v-if="mode === 'models'" class="criteria flow">
-        <button class="btn primary" :disabled="working" @click="invoke('modelFolders')">
+        <button class="btn primary" :disabled="working" @click="invoke('modelRescan')">
+          <RefreshCw :size="16" :class="{ rotating: data.job === 'models' }" /> {{ t('comfy.rescan') }}
+        </button>
+        <button class="btn" :disabled="working" @click="invoke('modelFolders')">
           <FolderOpen :size="16" /> {{ t('btn.model_scope') }}
         </button>
-        <button class="btn" :disabled="working" @click="invoke('modelRescan')">{{ t('comfy.rescan') }}</button>
         <label class="field">
           <span>{{ t('label.show') }}</span>
           <select :value="data.modelFilter" @change="filter({ modelFilter: ($event.target as HTMLSelectElement).value })">
@@ -501,6 +503,10 @@ function rowStyle(row: Row) {
         </label>
         <button v-if="data.modelGroup" class="btn" @click="invoke('modelBack')">{{ t('kind.back') }}</button>
       </div>
+      <p v-if="mode === 'models' && data.job === 'models'" class="results-note" role="status">{{ data.status }}</p>
+      <p v-else-if="mode === 'models' && data.modelAuditStale" class="results-note audit-warning" role="status">
+        <CircleAlert :size="16" aria-hidden="true" /> {{ t('comfy.rescan_needed') }}
+      </p>
       <p v-if="data.subtitle" class="results-note">{{ data.subtitle }}</p>
 
       <div ref="tableScroll" class="table-scroll" :aria-busy="data.busyTable">
@@ -515,7 +521,7 @@ function rowStyle(row: Row) {
               <th v-for="column in data.columns" :key="column.key" scope="col"
                 :class="[{ numeric: numeric.has(column.key) }, `column-${column.key}`]"
                 :aria-sort="data.sort?.[0] === column.key ? (data.sort[1] ? 'descending' : 'ascending') : undefined">
-                <span v-if="mode === 'issues'">{{ column.label }}</span>
+                <span v-if="mode === 'issues' || column.key === 'model_kind'">{{ column.label }}</span>
                 <button v-else :disabled="data.busyTable" @click="invoke('sort', { key: column.key })">
                   {{ column.label }}
                   <component :is="data.sort?.[0] === column.key ? (data.sort[1] ? ArrowDown : ArrowUp) : ArrowDownUp" :size="13" />
@@ -731,6 +737,9 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
 .field.number input { width: 66px; }
 .criteria { padding: 2px 14px 7px; }
 .results-note { color: var(--muted); margin: 2px 14px 9px; font-size: 12px; line-height: 1.45; }
+.audit-warning { display: flex; align-items: center; gap: 7px; padding: 8px 10px; border-radius: 7px;
+  color: var(--ink); background: color-mix(in srgb, var(--warm) 10%, var(--panel)); }
+.audit-warning svg { color: var(--warm); flex: none; }
 .table-scroll { max-height: min(49vh, 520px); overflow: auto; scrollbar-width: thin; position: relative; }
 .table-scroll table { border-collapse: collapse; width: 100%; text-align: start; font-size: 12px; }
 .table-scroll thead { position: sticky; top: 0; z-index: 2; background: var(--neutral); }
@@ -773,6 +782,8 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
 .ticked-count { align-self: center; font-size: 13px; font-weight: 600; color: var(--accent); margin-right: 4px; }
 .table-scroll td.selection-col, .table-scroll th.selection-col { text-align: center; width: 32px; padding-inline: 8px; }
 .column-name { max-width: clamp(135px, 15vw, 210px); }
+.column-model_kind { max-width: 250px; }
+.column-model_kind .cell-text { white-space: normal; padding-block: 4px; }
 .column-what, .column-reason { max-width: clamp(120px, 15vw, 210px); }
 .column-path, .column-folder { min-width: 240px; max-width: clamp(320px, 46vw, 780px); }
 .cell-text { display: block; overflow: hidden; text-overflow: ellipsis; }
@@ -792,7 +803,7 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
 .results-empty { min-height: 118px; display: grid; place-content: center; justify-items: center; text-align: center; color: var(--muted); font-size: 13px; padding: 15px; }
 .results-empty span { background: var(--soft); color: var(--accent); padding: 8px; border-radius: 10px; display: grid; }
 .results-empty p { margin: 8px 0 0; }
-.rotating svg { animation: rotating 1.5s linear infinite; }
+.rotating svg, svg.rotating { animation: rotating 1.5s linear infinite; }
 @keyframes rotating { to { transform: rotate(360deg); } }
 .results-footer { padding: 8px 13px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
 .results-footer:has(.row-actions:empty):not(:has(.pagination)) { display: none; }
@@ -840,6 +851,6 @@ button.legend-label:hover, .legend-label.chosen { border-color: var(--line); col
   .search input { width: 155px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .progress-track i, .rotating svg { animation: none; }
+  .progress-track i, .rotating svg, svg.rotating { animation: none; }
 }
 </style>

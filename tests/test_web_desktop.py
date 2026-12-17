@@ -24,6 +24,16 @@ class DesktopBridgeTests(unittest.TestCase):
         devpages.web_dialogs = self.control.dialogs  # as _controller() does
         self.addCleanup(setattr, devpages, 'web_dialogs', None)
 
+    def test_disk_scan_newer_than_comfy_audit_needs_a_rescan(self):
+        scans = Mock(model_summary=(10, 2, 0, 0, []), scan_date=2_000_000_000, model_audit_time=1)
+        self.assertTrue(app.App.model_audit_stale(scans))
+        scans.model_audit_time = 3
+        self.assertFalse(app.App.model_audit_stale(scans))
+        scans.model_audit_time = None
+        self.assertTrue(app.App.model_audit_stale(scans))
+        scans.model_summary = None
+        self.assertFalse(app.App.model_audit_stale(scans))
+
     def test_cleanup_questions_open_in_the_web_window_not_behind_it(self):
         # A Tk window opened from the invisible root hid behind the app and froze it.
         accepted = Mock()

@@ -213,6 +213,8 @@ def display_row(app, iid, row, columns):
             visible[key] = Path(row[key]).name or row[key]
         elif key == 'advice':
             visible[key] = verdict.label(row[key])
+        elif key == 'model_kind':
+            visible[key] = comfy.category_label(row)
         else:
             visible[key] = app.formatted(key, row[key])
     tone = verdict.normalize(row['advice']) if 'advice' in keys else None
@@ -306,6 +308,7 @@ def snapshot(app):
         'modelFilters': options(models), 'modelFilter': {label: code for code, label in models}.get(app.model_filter.get(), 'all'),
         'modelGroups': options(model_group_options()), 'modelGrouping': app.model_group_by,
         'modelGroup': app.model_group is not None, 'modelCount': model_count,
+        'modelAuditStale': mode == 'models' and app.model_audit_stale(),
         'modelAction': app.recycle_button.cget('text') if mode == 'models' else '',
     }
 

@@ -14,6 +14,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import comfy
 import comfyclean
+import modelmap
+from i18n import t
 
 
 class RecycleUnusedTests(unittest.TestCase):
@@ -91,9 +93,26 @@ class RecycleUnusedTests(unittest.TestCase):
 
     def test_removes_nothing_when_a_new_workflow_cannot_be_read(self):
         (self.flows / 'broken.json').write_text('{not json', encoding='utf-8')
-        with self.assertRaises(OSError):
+        with self.assertRaises(OSError) as error:
             self.run_cleanup([self.old])
+        self.assertIn(t('comfy.issue.workflow'), str(error.exception))
         self.assertEqual(self.recycled, [])
+
+    def test_names_the_use_of_an_insightface_model(self):
+        row = {'name': 'glintr100.onnx', 'path': r'C:\ComfyUI\models\insightface\models\antelopev2\glintr100.onnx',
+               'status': comfy.STATUS_UNUSED}
+        self.assertIn(modelmap.kind_label('face'), comfy.category_label(row))
+        self.assertIn('InsightFace', comfy.category_label(row))
+        self.assertIn(t('comfy.onnx.recognition'), comfy.category_label(row))
+
+    def test_missing_model_uses_reference_path_instead_of_workflow_location(self):
+        row = {'name': 'loras/unknown.safetensors', 'path': r'C:\ComfyUI\user\video.json',
+               'status': comfy.STATUS_MISSING}
+        self.assertEqual(comfy.category_label(row), modelmap.kind_label('lora'))
+
+    def test_skipped_model_category_folder_is_classified(self):
+        issue = comfy.AuditIssue(r'C:\StableMatrix\Data\Models\ESRGAN', 'offline', False)
+        self.assertIn(modelmap.kind_label('upscale'), issue.description())
 
     def test_without_workflow_evidence_nothing_is_unused(self):
         (self.flows / 'base.json').unlink()

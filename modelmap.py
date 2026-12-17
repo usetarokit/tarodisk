@@ -20,6 +20,7 @@ MAX_TILES = 24  # larger groups of tiles are folded into one "other" tile
 GENERATOR_FOLDERS = ('checkpoints', 'diffusion_models', 'unet', 'diffusers', 'stable-diffusion', 'stablediffusion',
                      'diffusiondb')
 FOLDER_KINDS = {
+    'karlo': 'image', 'svd': 'video',
     'loras': 'lora', 'lora': 'lora', 'lycoris': 'lora', 'hypernetworks': 'lora', 'embeddings': 'lora',
     'animatediff_motion_lora': 'lora',
     'vae': 'vae', 'vae_approx': 'vae',
@@ -35,6 +36,14 @@ FOLDER_KINDS = {
     'clip_vision': 'vision', 'classifiers': 'vision', 'geometry_estimation': 'vision', 'optical_flow': 'vision',
     'depthanything': 'vision',
     'audio_encoders': 'audio', 'tts': 'tts', 'llm': 'llm',
+}
+
+INSIGHTFACE_ROLES = {
+    '1k3d68.onnx': 'comfy.onnx.landmarks_3d',
+    '2d106det.onnx': 'comfy.onnx.landmarks_2d',
+    'genderage.onnx': 'comfy.onnx.gender_age',
+    'glintr100.onnx': 'comfy.onnx.recognition',
+    'scrfd_10g_bnkps.onnx': 'comfy.onnx.detection',
 }
 
 # (family, usual kind, pattern on the lower-cased name). First match wins, so a more specific name
@@ -255,6 +264,17 @@ def comfy_kind(name, path):
     if 'lora' in name.lower():
         return 'lora'
     return found or 'other'
+
+
+def comfy_label(name, path):
+    kind = comfy_kind(name, path)
+    found = family(name, path)
+    labels = [kind_label(kind)]
+    if found:
+        labels.append(found)
+    if found == 'InsightFace' and (role := INSIGHTFACE_ROLES.get(name.lower())):
+        labels.append(t(role))
+    return ' · '.join(labels)
 
 
 def is_comfy(model):
