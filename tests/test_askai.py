@@ -151,7 +151,8 @@ class AskAiTests(unittest.TestCase):
             events=empty_events,
             groups={'g1': 'grp'},
             items={'t1': quick_target},
-            measures={'temp': SimpleNamespace(size=4096, roots=[r'C:\Users\Alex\AppData\Local\Temp'])},
+            measures={'temp': SimpleNamespace(size=4096, eligible=4096, roots=[r'C:\Users\Alex\AppData\Local\Temp'])},
+            has_nothing=lambda _target: False,
             detail=SimpleNamespace(cget=lambda _: 'Temp folder'),
             tree=Mock(),
         )

@@ -416,6 +416,70 @@ class DesktopBridgeTests(unittest.TestCase):
         self.assertAlmostEqual(ratios['g2'], 0.46, places=3)
         self.assertEqual(ratios['g3'], 0)
 
+    def test_quick_clean_hides_empty_rows_sorts_by_size_and_applies_presets(self):
+        import cleaners
+        import devpages
+        import web_management
+        from types import SimpleNamespace
+
+        catalog = [
+            SimpleNamespace(key='small', group='a', safety=cleaners.SAFE, admin=False, command_only=False, name='Small'),
+            SimpleNamespace(key='big', group='a', safety=cleaners.SAFE, admin=False, command_only=False, name='Big'),
+            SimpleNamespace(key='rebuild', group='b', safety=cleaners.COST, admin=False, command_only=False, name='Rebuild'),
+            SimpleNamespace(key='empty', group='b', safety=cleaners.SAFE, admin=False, command_only=False, name='Empty'),
+            SimpleNamespace(key='note', group='b', safety=cleaners.INFO, admin=False, command_only=False, name='Note'),
+        ]
+        gb = 1 << 30
+        measures = {
+            'small': cleaners.Measure(size=10, eligible=10, roots=['x']),
+            'big': cleaners.Measure(size=2 * gb, eligible=2 * gb, roots=['x']),
+            'rebuild': cleaners.Measure(size=gb, eligible=gb, roots=['x']),
+            'empty': cleaners.Measure(size=0, eligible=0),
+            'note': cleaners.Measure(size=0, eligible=0),
+        }
+        children = {'A': ['i-small', 'i-big'], 'B': ['i-rebuild', 'i-empty', 'i-note']}
+
+        class FakeTree:
+            def get_children(self, item=''):
+                return children.get(item, [])
+
+            def focus(self):
+                return ''
+
+        page = devpages.QuickClean.__new__(devpages.QuickClean)
+        page.__dict__.update(
+            admin=False, worker=None, measures=measures, checked={'small'}, touched=set(),
+            items={f'i-{target.key}': target for target in catalog}, groups={'a': 'A', 'b': 'B'},
+            tree=FakeTree(), events=SimpleNamespace(empty=lambda: True))
+        page.set_checked = lambda key, state: (page.checked.add if state else page.checked.discard)(key)
+        page.update_summary = lambda: None
+
+        with patch.object(cleaners, 'CATALOG', catalog):
+            self.assertTrue(page.has_nothing(catalog[3]))
+            self.assertTrue(page.has_nothing(catalog[4]))
+            self.assertFalse(page.has_nothing(catalog[2]))
+            # Group A holds the largest total, so it comes first; rows go largest first; empty rows are hidden.
+            self.assertEqual(web_management._ids(page, 'quick'), ['A', 'i-big', 'i-small', 'B', 'i-rebuild'])
+            self.assertEqual(web_management._quick_hidden(page), 2)
+            page._web_show_empty = True
+            self.assertIn('i-empty', web_management._ids(page, 'quick'))
+            page._web_show_empty = False
+            page._web_collapsed = {'A'}
+            self.assertEqual(web_management._ids(page, 'quick'), ['A', 'B', 'i-rebuild'])
+
+            self.assertEqual(page.preset_keys('safe'), {'small', 'big'})
+            self.assertEqual(page.preset_keys('more'), {'small', 'big', 'rebuild'})
+            self.assertEqual(page.preset_keys('large'), {'big', 'rebuild'})
+            self.assertEqual(page.preset_keys('none'), set())
+            self.assertIsNone(page.preset_keys('bogus'))
+            page.select_preset('large')
+            self.assertEqual(page.checked, {'big', 'rebuild'})
+            presets = {item['id']: item for item in web_management._quick_presets(page)}
+            self.assertTrue(presets['large']['active'])
+            self.assertFalse(presets['safe']['active'])
+            page.select_preset('none')
+            self.assertEqual(page.checked, set())
+
     def test_management_preview_collects_eligible_files_and_validates_reveal_ids(self):
         import os
         import time
@@ -445,8 +509,8 @@ class DesktopBridgeTests(unittest.TestCase):
                 def focus(self):
                     return 't1'
 
-            target = SimpleNamespace(key='app_updaters', min_age_days=7)
-            measured = SimpleNamespace(roots=[str(root)])
+            target = SimpleNamespace(key='app_updaters', min_age_days=7, safety='safe')
+            measured = SimpleNamespace(roots=[str(root)], eligible=2560, size=6656)
             page = SimpleNamespace(
                 busy=False,
                 events=SimpleNamespace(empty=lambda: True),
@@ -454,6 +518,7 @@ class DesktopBridgeTests(unittest.TestCase):
                 groups={'g1': 'grp'},
                 items={'t1': target},
                 measures={'app_updaters': measured},
+                has_nothing=lambda _target: False,
                 found={'t1': SimpleNamespace(path=str(root))},
             )
             fake_app = SimpleNamespace(active_page='quick', closing=False, pages={'quick': page, 'projects': page})

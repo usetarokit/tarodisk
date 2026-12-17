@@ -31,6 +31,8 @@ def ui_font():
 BODY, TITLE = 9, 14  # points: 9 pt is 12 px at 100% scaling
 BG, PANEL, LINE, INK, MUTED = '#f7f5f9', '#ffffff', '#ded8e5', '#30263b', '#685e72'
 ON, OFF = '☑', '☐'
+QUICK_PRESETS = ('safe', 'more', 'large', 'none')
+LARGE_PRESET_BYTES = 1 << 30
 LEVELS = {
     'safe': ('#166534', '#ecf9f0', 'level.safe'),
     'cost': ('#92560a', '#fff6e6', 'level.cost'),
@@ -653,6 +655,41 @@ class QuickClean(Page):
                 self.set_checked(target.key, False)
             elif target.safety == cleaners.SAFE and self.reason(target) is None:
                 self.set_checked(target.key, True)
+        self.update_summary()
+
+    def has_nothing(self, target):
+        """True once measured, when the item has nothing to clean or report. Such rows only add noise."""
+        measured = self.measures.get(target.key)
+        if measured is None or measured.running:
+            return False
+        if target.safety == cleaners.INFO or target.key == 'recyclebin' or (target.admin and not self.admin):
+            return not measured.size
+        return not measured.eligible
+
+    def preset_keys(self, preset):
+        """Keys a quick-pick preset ticks: 'safe', 'more' (safe and cost), 'large' (1 GB or more) or 'none'."""
+        if preset not in QUICK_PRESETS:
+            return None
+        keys = set()
+        for target in cleaners.CATALOG:
+            measured = self.measures.get(target.key)
+            if preset == 'none' or measured is None or self.reason(target) is not None:
+                continue
+            if preset == 'safe' and target.safety != cleaners.SAFE:
+                continue
+            if preset == 'large' and measured.eligible < LARGE_PRESET_BYTES:
+                continue
+            keys.add(target.key)
+        return keys
+
+    def select_preset(self, preset):
+        keys = self.preset_keys(preset)
+        if keys is None or self.busy:
+            return
+        for target in cleaners.CATALOG:
+            wanted = target.key in keys
+            if wanted != (target.key in self.checked):
+                self.set_checked(target.key, wanted)
         self.update_summary()
 
     def describe(self):

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
 import {
-  ArrowDown, ArrowDownUp, ArrowUp, ChevronLeft, ChevronRight, CircleHelp, ExternalLink,
+  ArrowDown, ArrowDownUp, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, ChevronsDownUp, ChevronsUpDown,
+  CircleHelp, ExternalLink, ListChecks,
   FileText, FolderOpen, FolderPlus, Gamepad2, HardDrive, History, Info, LayoutGrid, Package,
   RefreshCw, Search, ShieldCheck, Sparkles, Square, Trash2,
 } from 'lucide-vue-next'
@@ -25,8 +26,19 @@ interface Options {
   options: { value: string; label: string }[]
 }
 
+interface Preset {
+  id: string
+  label: string
+  detail: string
+  active: boolean
+}
+
 interface Controls {
   admin?: boolean
+  allCollapsed?: boolean
+  hiddenCount?: number
+  presets?: Preset[]
+  showEmpty?: boolean
   canApply?: boolean
   canAskAi?: boolean
   canClear?: boolean
@@ -61,7 +73,7 @@ interface ManagementData {
   pageLabel: string
   primary: string
   primaryAction: string
-  rows: { id: string; tag: string; group: boolean; checked?: boolean; checkable?: boolean; mixed?: boolean; reason?: string; ratio?: number; cells: string[] }[]
+  rows: { id: string; tag: string; group: boolean; collapsed?: boolean; checked?: boolean; checkable?: boolean; mixed?: boolean; reason?: string; ratio?: number; cells: string[] }[]
   selected: string
   sort: { key: string; descending: boolean }
   status: string
@@ -100,6 +112,8 @@ const previewLoading = ref(false)
 const detailEl = ref<HTMLElement>()
 const actionsEl = ref<HTMLElement>()
 const askNotice = ref('')
+const presetMenu = ref(false)
+const presetEl = ref<HTMLElement>()
 let askNoticeTimer = 0
 
 const selectedRow = computed(() => props.data?.rows?.find(row => row.id === props.data?.selected))
@@ -137,9 +151,24 @@ const selects = computed(() => {
   }
   return (groups[props.mode] ?? []).flatMap(([key, label]) => {
     const select = controls.value[key]
-    return select && typeof select === 'object' ? [{ key, label, select }] : []
+    return select && typeof select === 'object' && !Array.isArray(select) ? [{ key, label, select }] : []
   })
 })
+
+function pickPreset(id: string) {
+  presetMenu.value = false
+  run('preset', id)
+}
+
+function closePresetMenu(event: Event) {
+  if (presetMenu.value && !presetEl.value?.contains(event.target as Node)) presetMenu.value = false
+}
+document.addEventListener('pointerdown', closePresetMenu)
+
+function nameClick(row: ManagementData['rows'][number]) {
+  if (props.mode === 'quick' && row.group) run('collapse', row.id)
+  else void selectRow(row.id)
+}
 
 function run(name: string, value?: unknown, key?: string) {
   if (pending.value) return
@@ -209,6 +238,7 @@ async function askAiPreview(id: string) {
 
 onUnmounted(() => {
   clearTimeout(askNoticeTimer)
+  document.removeEventListener('pointerdown', closePresetMenu)
 })
 
 function start() {
@@ -336,8 +366,30 @@ function rowStyle(row: ManagementData['rows'][number]) {
             <label><span>{{ t('projects.label_over') }}</span><input v-model="days" type="number" min="0" max="999999" required :disabled="unavailable" /><span>{{ t('projects.label_stale_days') }}</span></label>
             <button type="submit" class="btn" :disabled="unavailable">{{ t('projects.btn_check_stale') }}</button>
           </form>
-          <button v-if="mode !== 'ai'" class="btn" :disabled="unavailable" @click="run('check', true)">{{ t(mode === 'quick' ? 'quick.btn_select_green' : 'btn.select_all') }}</button>
-          <button class="btn" :disabled="unavailable" @click="run('check', false)">{{ t('btn.clear_all') }}</button>
+          <template v-if="mode === 'quick'">
+            <label v-if="controls.hiddenCount || controls.showEmpty" class="manage-choice">
+              <input type="checkbox" :checked="controls.showEmpty" :disabled="unavailable" @change="run('showEmpty', ($event.target as HTMLInputElement).checked)" />
+              {{ t('quick.show_empty', { count: controls.hiddenCount ?? 0 }) }}
+            </label>
+            <button class="btn" :disabled="unavailable" @click="run('collapseAll', !controls.allCollapsed)">
+              <component :is="controls.allCollapsed ? ChevronsUpDown : ChevronsDownUp" />{{ t(controls.allCollapsed ? 'quick.expand_all' : 'quick.collapse_all') }}
+            </button>
+            <div ref="presetEl" class="manage-menu">
+              <button class="btn primary" :disabled="unavailable" aria-haspopup="menu" :aria-expanded="presetMenu" @click="presetMenu = !presetMenu">
+                <ListChecks />{{ t('quick.pick') }}<ChevronDown />
+              </button>
+              <div v-if="presetMenu" class="manage-menu-list" role="menu">
+                <button v-for="preset in controls.presets" :key="preset.id" type="button" role="menuitemradio" :aria-checked="preset.active"
+                  :class="{ active: preset.active }" @click="pickPreset(preset.id)">
+                  <strong>{{ preset.label }}</strong><span v-if="preset.detail" class="muted">{{ preset.detail }}</span>
+                </button>
+              </div>
+            </div>
+          </template>
+          <template v-else>
+            <button v-if="mode !== 'ai'" class="btn" :disabled="unavailable" @click="run('check', true)">{{ t('btn.select_all') }}</button>
+            <button class="btn" :disabled="unavailable" @click="run('check', false)">{{ t('btn.clear_all') }}</button>
+          </template>
         </div>
       </div>
       <div class="table-scroll" v-if="data.rows?.length">
@@ -358,13 +410,17 @@ function rowStyle(row: ManagementData['rows'][number]) {
             <tr v-for="row in data.rows" :key="row.id"
               :class="{ selected: row.id === data.selected, group: row.group, dimmed: row.tag === 'blocked' || row.tag === 'muted', 'has-fill': !row.group && (row.ratio ?? 0) > 0 }"
               :style="rowStyle(row)"
-              @click="selectRow(row.id)">
+              @click="nameClick(row)">
               <td v-if="checkable" class="manage-check">
                 <input v-if="row.checkable || (mode === 'quick' && !row.group && row.tag === 'blocked')" type="checkbox" :checked="row.checked" :indeterminate.prop="row.mixed"
                   :disabled="unavailable || !row.checkable" :aria-label="row.cells[0]" :data-tip="row.reason" @click.stop @change="toggleRow(row)" />
               </td>
               <td v-for="(cell, index) in row.cells" :key="index" :class="{ number: ['size', 'freed'].includes(data.columns[index]?.key), path: data.columns[index]?.key === 'path' }" :data-tip="String(cell ?? '')">
-                <button v-if="index === 0" type="button" class="manage-row-name" :disabled="unavailable" @click.stop="selectRow(row.id)">{{ cell }}</button>
+                <button v-if="index === 0" type="button" class="manage-row-name" :class="{ 'manage-group-name': mode === 'quick' && row.group }"
+                  :aria-expanded="mode === 'quick' && row.group ? !row.collapsed : undefined" :disabled="unavailable" @click.stop="nameClick(row)">
+                  <component :is="row.collapsed ? ChevronRight : ChevronDown" v-if="mode === 'quick' && row.group" :size="14" aria-hidden="true" />{{ cell }}
+                </button>
+                <span v-else-if="row.group && cell" class="muted">{{ cell }}</span>
                 <span v-else-if="['level', 'state', 'idle'].includes(data.columns[index]?.key) && cell" class="manage-status-chip" :class="row.tag">{{ cell }}</span>
                 <template v-else>{{ cell }}</template>
               </td>
@@ -516,6 +572,15 @@ function rowStyle(row: ManagementData['rows'][number]) {
 .management input[type='checkbox'] { accent-color: var(--accent); margin: 0; width: 15px; height: 15px; vertical-align: middle; }
 .manage-row-name { min-width: 90px; max-width: clamp(130px, 18vw, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-weight: 650; }
 .manage-row-name:hover { color: var(--accent); }
+.manage-group-name { display: inline-flex; align-items: center; gap: 5px; max-width: none; }
+.manage-menu { position: relative; }
+.manage-menu .btn svg:last-child { width: 13px; height: 13px; }
+.manage-menu-list { position: absolute; z-index: 5; inset-inline-end: 0; top: calc(100% + 4px); min-width: 250px; display: grid; padding: 5px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 9px; box-shadow: 0 8px 24px rgb(0 0 0 / .14); }
+.manage-menu-list button { display: grid; gap: 2px; text-align: start; padding: 8px 10px; border: 0; border-radius: 6px; background: none; color: var(--ink); font: inherit; font-size: 12px; }
+.manage-menu-list button:hover, .manage-menu-list button:focus-visible { background: var(--soft); }
+.manage-menu-list button.active { background: color-mix(in srgb, var(--accent) 12%, transparent); }
+.manage-menu-list span { font-size: 11px; }
 .manage-status-chip { display: inline-block; font-size: 11px; font-weight: 600; padding: 2px 6px; border-radius: 4px; color: var(--muted); background: var(--soft); }
 .manage-status-chip.safe { color: #047857; background: #ecfdf5; }
 .manage-status-chip.cost { color: #b45309; background: #fffbeb; }

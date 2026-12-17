@@ -60,10 +60,52 @@ def _columns(page, mode):
     return [(key, label) for key, label, *_ in page.COLUMNS]
 
 
+def _quick_size(page, iid):
+    target = page.items[iid]
+    measured = page.measures.get(target.key)
+    if measured is None:
+        return -1
+    return measured.size if target.safety == cleaners.INFO else measured.eligible
+
+
+def _quick_children(page, group):
+    """A group's rows, largest first. Rows with nothing to clean stay hidden unless asked for."""
+    children = list(page.tree.get_children(group))
+    if not getattr(page, '_web_show_empty', False):
+        children = [iid for iid in children if not page.has_nothing(page.items[iid])]
+    return sorted(children, key=lambda iid: _quick_size(page, iid), reverse=True)
+
+
+def _quick_hidden(page):
+    return sum(page.has_nothing(target) for target in page.items.values())
+
+
 def _ids(page, mode):
     if mode == 'quick':
-        return [iid for group in page.groups.values() for iid in (group, *page.tree.get_children(group))]
+        collapsed = getattr(page, '_web_collapsed', set())
+        groups = []
+        for group in page.groups.values():
+            children = _quick_children(page, group)
+            if children:
+                total = sum(max(0, _quick_size(page, iid)) for iid in children
+                            if page.items[iid].safety != cleaners.INFO)
+                groups.append((total, group, children))
+        groups.sort(key=lambda entry: entry[0], reverse=True)
+        return [iid for _, group, children in groups
+                for iid in (group, *(() if group in collapsed else children))]
     return list(page.tree.get_children())
+
+
+def _quick_presets(page):
+    presets = []
+    for preset in devpages.QUICK_PRESETS:
+        keys = page.preset_keys(preset)
+        size = sum(page.measures[key].eligible for key in keys)
+        presets.append({'id': preset, 'label': t(f'quick.preset_{preset}'),
+                        'detail': t('quick.preset_count', count=len(keys), size=devpages.pretty(size))
+                        if preset != 'none' else '',
+                        'active': preset != 'none' and bool(keys) and keys == page.checked})
+    return presets
 
 
 def _row_size(page, mode, iid):
@@ -94,7 +136,9 @@ def _row(page, mode, iid, max_size=0):
             allowed = [target.key for target in targets if page.reason(target) is None]
             selected = sum(key in page.checked for key in allowed)
             row.update(checked=bool(allowed) and selected == len(allowed), mixed=0 < selected < len(allowed),
-                       checkable=bool(allowed))
+                       checkable=bool(allowed), collapsed=iid in getattr(page, '_web_collapsed', set()))
+            if allowed and len(values) > 1:
+                values[1] = t('quick.group_picked', picked=selected, total=len(allowed))
         else:
             title = target.name
             reason = page.reason(target)
@@ -239,7 +283,8 @@ def _collect_preview(roots, *, min_age_days=0, limit=80, max_entries=2500, timeo
 
 
 _PREVIEW_TTL_SECONDS = 10.0
-_READ_ONLY_ACTIONS = frozenset({'page', 'select', 'sort', 'preview', 'revealPreview', 'reveal', 'askAi', 'askAiPreview'})
+_READ_ONLY_ACTIONS = frozenset({'page', 'select', 'sort', 'preview', 'revealPreview', 'reveal', 'askAi', 'askAiPreview',
+                                'collapse', 'collapseAll', 'showEmpty', 'preset'})
 
 
 def _cached_preview(page, cache_key, builder):
@@ -341,7 +386,11 @@ def _page_fields(page, mode, focus):
     if mode == 'quick':
         target = page.items.get(focus)
         measured = page.measures.get(target.key) if target else None
+        collapsed = getattr(page, '_web_collapsed', set())
         return {'admin': page.admin, 'canApply': _enabled(page.clean_button),
+                'presets': _quick_presets(page), 'showEmpty': getattr(page, '_web_show_empty', False),
+                'hiddenCount': _quick_hidden(page), 'allCollapsed': bool(page.groups) and
+                set(page.groups.values()) <= collapsed,
                 'canReveal': bool(measured and measured.roots),
                 'canPreview': bool(target and target.key != 'recyclebin' and measured and measured.roots),
                 'canAskAi': target is not None}
@@ -540,6 +589,15 @@ def action(app, name, args):
                     size_text,
                     provider=provider,
                 )}
+    elif mode == 'quick' and name == 'preset' and value in devpages.QUICK_PRESETS:
+        page.select_preset(value)
+    elif mode == 'quick' and name == 'collapse' and isinstance(value, str) and value in page.groups.values():
+        collapsed = getattr(page, '_web_collapsed', set())
+        page._web_collapsed = collapsed ^ {value}
+    elif mode == 'quick' and name == 'collapseAll' and type(value) is bool:
+        page._web_collapsed = set(page.groups.values()) if value else set()
+    elif mode == 'quick' and name == 'showEmpty' and type(value) is bool:
+        page._web_show_empty = value
     elif name == 'apply' and mode in CHECKABLE:
         (page.clean if mode == 'quick' else page.delete)()
     elif name == 'check' and type(value) is bool and mode in CHECKABLE:
