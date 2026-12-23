@@ -45,6 +45,22 @@ class QuickCleanupTests(unittest.TestCase):
         self.assertEqual(changed.read_bytes(), b'updated since preview')
         self.assertEqual(later.read_bytes(), b'new cache')
 
+    def test_confirmation_card_names_the_largest_files(self):
+        folder = self.root / 'sub'
+        folder.mkdir()
+        for number in range(devpages.CONFIRM_FILES + 2):
+            (folder / f'file{number}.bin').write_bytes(b'x' * (number + 1))
+        plan = cleaners.prepare(self.target, self.cancel)
+        card = devpages.cleanup_card(plan)
+        self.assertEqual(len(card['files']), devpages.CONFIRM_FILES)
+        self.assertEqual(card['files'][0]['path'], str(folder / f'file{devpages.CONFIRM_FILES + 1}.bin'))
+        self.assertIn(str(plan.files), card['caption'])
+        self.assertEqual(plan.files, devpages.CONFIRM_FILES + 2)
+
+    def test_recycle_bin_location_is_shown_in_words(self):
+        self.assertNotIn('shell:', devpages.location_text('shell:RecycleBinFolder'))
+        self.assertEqual(devpages.location_text(r'C:\cache'), r'C:\cache')
+
     def test_cancelled_plan_leaves_cache_untouched(self):
         approved = self.root / 'approved.txt'
         approved.write_bytes(b'cache')

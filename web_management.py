@@ -55,7 +55,7 @@ def _columns(page, mode):
     if mode == 'quick':
         return [(key, t(label)) for key, label in (
             ('#0', 'quick.col_item'), ('size', 'quick.col_reclaim'),
-            ('level', 'quick.col_safety'), ('method', 'quick.col_method'),
+            ('level', 'quick.col_safety'), ('where', 'quick.col_where'),
         )]
     return [(key, label) for key, label, *_ in page.COLUMNS]
 
@@ -123,6 +123,15 @@ def _row_size(page, mode, iid):
     return 0
 
 
+def _quick_where(measured):
+    """The folders or files an item covers. The list shows two; the detail panel and the preview show the rest."""
+    roots = measured.roots if measured else []
+    lines = [devpages.location_text(path) for path in roots[:2]]
+    if len(roots) > 2:
+        lines.append(t('quick.more_places', count=len(roots) - 2))
+    return '\n'.join(lines)
+
+
 def _row(page, mode, iid, max_size=0):
     record = page.tree.item(iid)
     values = list(record['values'])
@@ -142,6 +151,8 @@ def _row(page, mode, iid, max_size=0):
         else:
             title = target.name
             reason = page.reason(target)
+            row['note'] = target.note
+            values[2] = _quick_where(page.measures.get(target.key))
             row.update(checked=target.key in page.checked, checkable=reason is None,
                        reason=reason if target.safety != cleaners.INFO else '')
     elif mode in CHECKABLE:

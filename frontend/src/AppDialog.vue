@@ -6,6 +6,7 @@ import { act, pending, pretty, t } from './bridge'
 type Item = { text: string; detail: string; size: number; checked: boolean }
 type Section = { title: string; body: string }
 type Group = { key: string; title: string; subtitle: string; paths: string[] }
+type Card = { name: string; size: string; level: string; tag: string; note: string; caption: string; files: { path: string; size: string }[]; errors: string[] }
 type Button = { key: string; label: string; busy?: boolean }
 type Dialog = {
   id: number
@@ -22,6 +23,7 @@ type Dialog = {
   cancel?: string
   actionKey?: string
   items?: Item[]
+  cards?: Card[]
   sections?: Section[]
   selected?: number
   groups?: Group[]
@@ -36,11 +38,14 @@ const cancelEl = ref<HTMLButtonElement>()
 const closeEl = ref<HTMLButtonElement>()
 const ticks = ref<boolean[]>([])
 const tab = ref(0)
+const opened = ref<boolean[]>([])
+const BRIEF = 3 // files shown per card until the user asks for the rest
 
 watch(() => props.dialog?.id, id => {
   if (!id || !props.dialog) return
   ticks.value = (props.dialog.items ?? []).map(item => item.checked)
   tab.value = props.dialog.selected ?? 0
+  opened.value = (props.dialog.cards ?? []).map(() => false)
 }, { immediate: true })
 
 watch([() => props.dialog?.id, pending], async ([id, busy]) => {
@@ -98,6 +103,11 @@ const chooseLabel = computed(() => {
 })
 const asks = computed(() => ['confirm', 'choose', 'folders'].includes(props.dialog?.kind ?? ''))
 
+function splitPath(path: string) {
+  const cut = path.lastIndexOf('\\')
+  return { name: path.slice(cut + 1) || path, folder: path.slice(0, Math.max(0, cut)) }
+}
+
 function answer(ok: boolean, value?: unknown) {
   const dialog = props.dialog
   if (!dialog || pending.value) return
@@ -129,6 +139,27 @@ function extra(key: string, value?: unknown) {
         <p v-if="dialog.warning" class="dialog-warning">{{ dialog.warning }}</p>
         <p v-if="dialog.notDone" class="dialog-warning">{{ dialog.notDone }}</p>
         <pre v-if="dialog.lines.length" class="dialog-lines">{{ dialog.lines.join('\n') }}</pre>
+
+        <div v-if="dialog.cards?.length" class="dialog-cards" tabindex="0">
+          <section v-for="(card, index) in dialog.cards" :key="index">
+            <header>
+              <strong>{{ card.name }}</strong><span class="card-level" :class="card.tag">{{ card.level }}</span>
+              <span class="item-size">{{ card.size }}</span>
+            </header>
+            <p>{{ card.note }}</p>
+            <p class="muted">{{ card.caption }}</p>
+            <ul v-if="card.files.length">
+              <li v-for="file in opened[index] ? card.files : card.files.slice(0, BRIEF)" :key="file.path">
+                <span class="item-text"><b>{{ splitPath(file.path).name }}</b><small class="muted">{{ splitPath(file.path).folder }}</small></span>
+                <span class="item-size">{{ file.size }}</span>
+              </li>
+            </ul>
+            <button v-if="card.files.length > BRIEF" type="button" class="btn mini" :aria-expanded="opened[index]" @click="opened[index] = !opened[index]">
+              {{ opened[index] ? t('quick.confirm_less') : t('quick.confirm_more', { count: card.files.length - BRIEF }) }}
+            </button>
+            <p v-for="error in card.errors" :key="error" class="card-error">{{ error }}</p>
+          </section>
+        </div>
 
         <ul v-if="dialog.kind==='choose'" class="dialog-list">
           <li v-for="(item, index) in dialog.items" :key="index">
@@ -222,6 +253,19 @@ h2 { margin: 0; display: flex; align-items: center; gap: 10px; font-size: 18px; 
 .dialog-list li { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border-radius: 7px; }
 .dialog-list li:hover { background: var(--soft); }
 .dialog-list label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; cursor: pointer; }
+.dialog-cards { flex: 1 1 auto; min-height: 80px; overflow: auto; display: flex; flex-direction: column; gap: 8px; }
+.dialog-cards section { flex: none; padding: 10px 12px; background: var(--canvas); border: 1px solid var(--line); border-radius: 10px; }
+.dialog-cards header { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.dialog-cards header .item-size { margin-inline-start: auto; font-weight: 700; }
+.dialog-cards p { margin: 4px 0 0; font-size: 12.5px; line-height: 1.5; overflow-wrap: anywhere; }
+.dialog-cards ul { list-style: none; margin: 6px 0 0; padding: 0; }
+.dialog-cards li { display: flex; align-items: flex-start; gap: 10px; padding: 5px 0; border-top: 1px solid var(--line); }
+.dialog-cards small { display: block; font-size: 11.5px; }
+.dialog-cards .btn.mini { margin-top: 6px; }
+.card-level { font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.card-level.safe { color: var(--teal); }
+.card-level.cost { color: var(--warm); }
+.dialog-cards .card-error { color: var(--danger); }
 .item-text { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
 .item-detail { flex: none; font-size: 12px; }
 .item-size { flex: none; font-size: 12.5px; font-variant-numeric: tabular-nums; min-width: 72px; text-align: right; }

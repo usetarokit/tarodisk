@@ -70,9 +70,9 @@ class WebDialogs:
             lines = [*lines[:cls.LINES], t('web.dialog_more_lines', count=len(lines) - cls.LINES)]
         return lines
 
-    def ask(self, title, heading, lines, warning, action, then):
+    def ask(self, title, heading, lines, warning, action, then, cards=None):
         self._push(dict(kind='confirm', title=title, heading=heading, warning=warning, danger=True,
-                        action=action, lines=self._lines(lines)), then)
+                        action=action, cards=cards or [], lines=[] if cards else self._lines(lines)), then)
 
     def question(self, title, message, action, then, on_no=None, alt=None):
         """Yes runs then(); Cancel, Esc or closing runs on_no(). alt: (label, callback) for a third answer."""

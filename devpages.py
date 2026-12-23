@@ -114,10 +114,12 @@ def chip(parent, color, background, text):
 web_dialogs = None
 
 
-def ask(root, px, title, heading, lines, warning, action_text, then):
-    """Ask before a cleanup and call then() if the user agrees."""
+def ask(root, px, title, heading, lines, warning, action_text, then, cards=None):
+    """Ask before a cleanup and call then() if the user agrees.
+
+    cards describe each item with its files; the web window shows them instead of the plain lines."""
     if web_dialogs is not None:
-        web_dialogs.ask(title, heading, lines, warning, action_text, then)
+        web_dialogs.ask(title, heading, lines, warning, action_text, then, cards=cards)
     elif confirm(root, px, title, heading, lines, warning, action_text):
         then()
 
@@ -383,6 +385,29 @@ class Page:
 
 def app_px(widget, units):
     return round(units * float(widget.tk.call('tk', 'scaling')) * 72 / 96)
+
+
+CONFIRM_FILES = 20  # largest files listed per item in the confirmation
+
+
+def location_text(path):
+    return t('quick.recycle_all_volumes') if path == 'shell:RecycleBinFolder' else path
+
+
+def cleanup_card(plan):
+    """What one confirmed item would delete, in words and file names. Walks the plan, so call it off the UI thread."""
+    target = plan.target
+    files = cleaners.largest_files(plan, CONFIRM_FILES)
+    return {
+        'name': target.name, 'size': pretty(plan.size), 'level': level_text(target.safety), 'tag': target.safety,
+        'note': target.note,
+        'caption': (t('quick.recycle_all_volumes') if plan.recycle_bin is not None else
+                    t('quick.no_planned_items') if not plan.files else
+                    t('quick.confirm_largest', shown=len(files), count=plan.files) if plan.files > len(files) else
+                    t('quick.confirm_files', count=plan.files)),
+        'files': [{'path': path, 'size': pretty(size)} for size, path in files],
+        'errors': plan.errors[:5],
+    }
 
 
 class QuickClean(Page):
@@ -713,7 +738,7 @@ class QuickClean(Page):
         if measured and measured.running:
             lines.append(t('quick.detail_running', procs=', '.join(measured.running)))
         if measured and measured.roots:
-            shown = measured.roots[:3]
+            shown = [location_text(path) for path in measured.roots[:3]]
             more = t('quick.detail_more_roots', count=len(measured.roots) - 3) if len(measured.roots) > 3 else ''
             lines.append(t('quick.detail_locations', paths='; '.join(shown), more=more))
         self.detail.configure(text='\n'.join(lines))
@@ -746,17 +771,17 @@ class QuickClean(Page):
                 if self.cancel.is_set():
                     return
                 plans.append(cleaners.prepare(target, self.cancel, excluded))
-            self.events.put(('cleanup_plan', (plans, previous_status)))
+            self.events.put(('cleanup_plan', (plans, previous_status, [cleanup_card(plan) for plan in plans])))
 
         if self.run(prepare):
             self.clean_button.state(['disabled'])
             self.measure_button.state(['disabled'])
 
-    def confirm_cleanup(self, plans, previous_status):
+    def confirm_cleanup(self, plans, previous_status, cards):
         if self.app.closing or not self.frame.winfo_exists():
             return
         if self.busy:
-            self.root.after(10, lambda: self.confirm_cleanup(plans, previous_status))
+            self.root.after(10, lambda: self.confirm_cleanup(plans, previous_status, cards))
             return
         self.status.set(previous_status)
         if self.cleanup_blocked():  # a scan or another cleanup started while the plan was being made
@@ -781,7 +806,7 @@ class QuickClean(Page):
             lines.extend(f'    {error}' for error in plan.errors[:5])
         ask(self.root, self.px, t('quick.confirm_title'),
             t('quick.confirm_heading', count=len(plans), size=pretty(total)),
-            lines, t('quick.confirm_warning'), t('quick.confirm_action'), lambda: self.start_cleanup(plans))
+            lines, t('quick.confirm_warning'), t('quick.confirm_action'), lambda: self.start_cleanup(plans), cards=cards)
 
     def start_cleanup(self, plans):
         if self.app.job or self.app.closing or not self.frame.winfo_exists() or self.cleanup_blocked():

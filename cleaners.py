@@ -6,6 +6,7 @@ cleanup removes files from a confirmed snapshot and preserves each cache root.
 
 import ctypes as ct
 import glob
+import heapq
 import os
 import shutil
 import stat
@@ -746,6 +747,19 @@ def prepare(target, cancel, excluded=()):
         except OSError as error:
             plan.errors.append(f'{resolved} · {error}')
     return plan
+
+
+def largest_files(plan, limit):
+    """The biggest files a plan would delete, as (size, path), largest first."""
+    def walk():
+        stack = [(path, item) for path, _, item in plan.roots]
+        while stack:
+            path, item = stack.pop()
+            if item.children is None:
+                yield item.identity[4], str(path)  # cleanup_identity stores the size fifth for files
+            else:
+                stack.extend((path / child.name, child) for child in item.children)
+    return heapq.nlargest(limit, walk())
 
 
 def clean(plan, cancel, progress, hwnd=None):

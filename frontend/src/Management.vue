@@ -73,7 +73,7 @@ interface ManagementData {
   pageLabel: string
   primary: string
   primaryAction: string
-  rows: { id: string; tag: string; group: boolean; collapsed?: boolean; checked?: boolean; checkable?: boolean; mixed?: boolean; reason?: string; ratio?: number; cells: string[] }[]
+  rows: { id: string; tag: string; group: boolean; collapsed?: boolean; checked?: boolean; checkable?: boolean; mixed?: boolean; reason?: string; note?: string; ratio?: number; cells: string[] }[]
   selected: string
   sort: { key: string; descending: boolean }
   status: string
@@ -200,6 +200,14 @@ async function loadPreview(scroll = true) {
   } finally {
     previewLoading.value = false
   }
+}
+
+function fileName(path: string) {
+  return path.slice(path.lastIndexOf('\\') + 1) || path
+}
+
+function folderOf(path: string) {
+  return path.slice(0, Math.max(0, path.lastIndexOf('\\')))
 }
 
 function togglePreview() {
@@ -415,14 +423,15 @@ function rowStyle(row: ManagementData['rows'][number]) {
                 <input v-if="row.checkable || (mode === 'quick' && !row.group && row.tag === 'blocked')" type="checkbox" :checked="row.checked" :indeterminate.prop="row.mixed"
                   :disabled="unavailable || !row.checkable" :aria-label="row.cells[0]" :data-tip="row.reason" @click.stop @change="toggleRow(row)" />
               </td>
-              <td v-for="(cell, index) in row.cells" :key="index" :class="{ number: ['size', 'freed'].includes(data.columns[index]?.key), path: data.columns[index]?.key === 'path' }" :data-tip="String(cell ?? '')">
+              <td v-for="(cell, index) in row.cells" :key="index" :class="{ number: ['size', 'freed'].includes(data.columns[index]?.key), path: data.columns[index]?.key === 'path', where: data.columns[index]?.key === 'where', 'quick-item': mode === 'quick' && index === 0 }" :data-tip="String(cell ?? '')">
                 <button v-if="index === 0" type="button" class="manage-row-name" :class="{ 'manage-group-name': mode === 'quick' && row.group }"
                   :aria-expanded="mode === 'quick' && row.group ? !row.collapsed : undefined" :disabled="unavailable" @click.stop="nameClick(row)">
                   <component :is="row.collapsed ? ChevronRight : ChevronDown" v-if="mode === 'quick' && row.group" :size="14" aria-hidden="true" />{{ cell }}
                 </button>
-                <span v-else-if="row.group && cell" class="muted">{{ cell }}</span>
-                <span v-else-if="['level', 'state', 'idle'].includes(data.columns[index]?.key) && cell" class="manage-status-chip" :class="row.tag">{{ cell }}</span>
-                <template v-else>{{ cell }}</template>
+                <p v-if="index === 0 && row.note" class="manage-row-note">{{ row.note }}</p>
+                <span v-else-if="index > 0 && row.group && cell" class="muted">{{ cell }}</span>
+                <span v-else-if="index > 0 && ['level', 'state', 'idle'].includes(data.columns[index]?.key) && cell" class="manage-status-chip" :class="row.tag">{{ cell }}</span>
+                <template v-else-if="index > 0">{{ cell }}</template>
               </td>
             </tr>
           </tbody>
@@ -462,7 +471,7 @@ function rowStyle(row: ManagementData['rows'][number]) {
             <div v-for="item in preview.items" :key="item.id" class="preview-row">
               <span class="preview-size">{{ item.size }}</span>
               <span class="preview-date muted">{{ item.mtime }}</span>
-              <span class="preview-path">{{ item.path }}</span>
+              <span class="preview-path"><strong>{{ fileName(item.path) }}</strong><small class="muted">{{ folderOf(item.path) }}</small></span>
               <span class="preview-actions">
                 <button type="button" class="preview-open" :aria-label="t('btn.ask_ai')" :data-tip="t('btn.ask_ai')" @click="askAiPreview(item.id)">
                   <Sparkles :size="14" />
@@ -571,6 +580,11 @@ function rowStyle(row: ManagementData['rows'][number]) {
 .management .manage-check { width: 35px; padding-inline: 13px 0; }
 .management input[type='checkbox'] { accent-color: var(--accent); margin: 0; width: 15px; height: 15px; vertical-align: middle; }
 .manage-row-name { min-width: 90px; max-width: clamp(130px, 18vw, 240px); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; font-weight: 650; }
+.management td.quick-item { min-width: 260px; }
+.management td.quick-item .manage-row-name { max-width: none; white-space: normal; overflow: visible; font-size: 13px; }
+.manage-row-note { margin: 3px 0 0; color: var(--muted); font-size: 12px; line-height: 1.5; font-weight: 400; }
+.management .manage-status-chip { white-space: nowrap; }
+.management td.where { width: 32%; min-width: 200px; white-space: pre-line; overflow-wrap: anywhere; line-height: 1.5; color: var(--muted); }
 .manage-row-name:hover { color: var(--accent); }
 .manage-group-name { display: inline-flex; align-items: center; gap: 5px; max-width: none; }
 .manage-menu { position: relative; }
@@ -611,6 +625,8 @@ function rowStyle(row: ManagementData['rows'][number]) {
 .preview-size { text-align: end; font-variant-numeric: tabular-nums; font-weight: 600; white-space: nowrap; }
 .preview-date { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .preview-path { overflow-wrap: anywhere; line-height: 1.4; }
+.preview-path strong, .preview-path small { display: block; }
+.preview-path small { font-size: 11px; }
 .preview-open { display: inline-grid; place-items: center; width: 24px; height: 24px; border: 1px solid var(--line); border-radius: 5px; background: transparent; color: var(--muted); padding: 0; }
 .preview-open:hover { color: var(--accent); border-color: var(--accent); }
 .preview-empty { margin: 0; font-size: 12px; }
