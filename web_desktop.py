@@ -494,6 +494,26 @@ def _win32_dwm():
     return lib
 
 
+def maximized_rect(work, bounds):
+    """The MaximizedBounds for a monitor, as (x, y, width, height).
+
+    Windows reads it as an offset from the top-left of the monitor the window maximizes on,
+    not as screen coordinates. Passing a second monitor's WorkingArea unchanged adds that
+    monitor's offset twice, and the maximized window lands off every screen.
+    """
+    return work[0] - bounds[0], work[1] - bounds[1], work[2], work[3]
+
+
+def _fit_maximized_bounds(native):
+    """Make a frameless window maximize to the work area of the monitor it is on now."""
+    from System.Drawing import Rectangle
+    from System.Windows.Forms import Screen
+    screen = Screen.FromControl(native)
+    work, bounds = screen.WorkingArea, screen.Bounds
+    native.MaximizedBounds = Rectangle(*maximized_rect((work.X, work.Y, work.Width, work.Height),
+                                                       (bounds.X, bounds.Y, bounds.Width, bounds.Height)))
+
+
 def _configure_frameless_native(native):
     if sys.platform != 'win32' or native is None:
         return
@@ -504,8 +524,21 @@ def _configure_frameless_native(native):
     except Exception:
         pass
     try:
-        from System.Windows.Forms import Screen
-        native.MaximizedBounds = Screen.FromControl(native).WorkingArea
+        _fit_maximized_bounds(native)
+    except Exception:
+        pass
+
+    def moved(*_):
+        # Keep the bounds right for Win+Up, Snap and restoring from the tray after a move to another monitor.
+        from System.Windows.Forms import FormWindowState
+        if native.WindowState == FormWindowState.Normal:
+            try:
+                _fit_maximized_bounds(native)
+            except Exception:
+                pass
+
+    try:
+        native.LocationChanged += moved
     except Exception:
         pass
 
@@ -798,14 +831,14 @@ class Bridge:
             return {'maximized': self._maximized}
         try:
             from System import Action
-            from System.Windows.Forms import FormWindowState, Screen
+            from System.Windows.Forms import FormWindowState
 
             def _toggle():
                 if native.WindowState == FormWindowState.Maximized:
                     native.WindowState = FormWindowState.Normal
                     self._maximized = False
                 else:
-                    native.MaximizedBounds = Screen.FromControl(native).WorkingArea
+                    _fit_maximized_bounds(native)
                     native.WindowState = FormWindowState.Maximized
                     self._maximized = True
 

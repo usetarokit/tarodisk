@@ -617,3 +617,17 @@ class DesktopBridgeTests(unittest.TestCase):
                 i18n.update_settings(appearance='dark', language='en')
                 self.assertEqual(json.loads(settings_path.read_text(encoding='utf-8'))['appearance'], 'dark')
                 self.assertEqual([p.name for p in Path(tmp).iterdir()], ['settings.json'])
+
+
+class MaximizedBoundsTests(unittest.TestCase):
+    def test_bounds_are_relative_to_the_monitor_the_window_is_on(self):
+        import web_desktop
+        # Primary monitor with the taskbar at the bottom.
+        self.assertEqual(web_desktop.maximized_rect((0, 0, 2048, 1104), (0, 0, 2048, 1152)), (0, 0, 2048, 1104))
+        # A second monitor to the right: before the fix the window went to x=3840, off every screen.
+        self.assertEqual(web_desktop.maximized_rect((1920, 0, 2560, 1400), (1920, 0, 2560, 1440)), (0, 0, 2560, 1400))
+        # Monitors to the left of or above the primary have negative coordinates.
+        self.assertEqual(web_desktop.maximized_rect((-1920, 0, 1920, 1040), (-1920, 0, 1920, 1080)), (0, 0, 1920, 1040))
+        self.assertEqual(web_desktop.maximized_rect((0, -1080, 1920, 1080), (0, -1080, 1920, 1080)), (0, 0, 1920, 1080))
+        # Taskbar at the top or left of the second monitor.
+        self.assertEqual(web_desktop.maximized_rect((1968, 0, 2512, 1440), (1920, 0, 2560, 1440)), (48, 0, 2512, 1440))
