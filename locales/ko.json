@@ -1,4 +1,5 @@
 {
+  "web.adminFastScan": "관리자로 다시 시작해 MFT 빠른 스캔 사용",
   "web.alwaysAdmin": "항상 관리자 권한으로 실행",
   "web.adminHint": "다음 실행 시 Windows에서 권한을 요청합니다. 취소하면 일반 권한으로 열립니다.",
   "web.toTray": "최소화하거나 X를 누르면 알림 영역으로 보내기",

@@ -1,4 +1,5 @@
 {
+  "web.adminFastScan": "Reiniciar como admin. para escaneo rápido MFT",
   "web.alwaysAdmin": "Ejecutar siempre como administrador",
   "web.adminHint": "Windows pedirá permiso al iniciar de nuevo. Si cancelas, se abrirá con permisos normales.",
   "web.toTray": "Minimizar y cerrar al área de notificación",

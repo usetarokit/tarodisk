@@ -1,4 +1,5 @@
 {
+  "web.adminFastScan": "以管理员重新启动，启用 MFT 快扫",
   "web.alwaysAdmin": "始终以管理员身份运行",
   "web.adminHint": "下次启动时 Windows 会请求授权。取消后以普通权限打开。",
   "web.toTray": "最小化或点 X 时收到右下角系统托盘",

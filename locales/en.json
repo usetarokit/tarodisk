@@ -1,4 +1,5 @@
 {
+  "web.adminFastScan": "Restart as admin for MFT fast scan",
   "web.alwaysAdmin": "Always run as administrator",
   "web.adminHint": "Windows will ask for permission on the next launch. Cancel to open with standard permissions.",
   "web.toTray": "Minimize and close to the notification area",

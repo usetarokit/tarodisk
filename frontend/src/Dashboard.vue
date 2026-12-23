@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { act, pretty, t } from './bridge'
-import { ArrowRight, ArrowUpRight, HardDrive, Gamepad2, BrainCircuit, FolderCode, ChevronRight, Copy, ChartNoAxesCombined, Play, RefreshCw, Sparkles } from 'lucide-vue-next'
+import { act, pretty, state, t } from './bridge'
+import { ArrowRight, ArrowUpRight, HardDrive, Gamepad2, BrainCircuit, FolderCode, ChevronRight, Copy, ChartNoAxesCombined, Play, RefreshCw, Sparkles, Zap } from 'lucide-vue-next'
 import record from '../../assets/disk-inspector.png'
 import DriveHealth from './DriveHealth.vue'
 const props = defineProps<{data:any,busy:boolean,measuring:boolean}>()
@@ -64,7 +64,10 @@ const pointTip = (p:any, i:number) => i ? pretty(p.size)+' · '+t('dash.trend_vs
     <section class="driveSection">
       <div class="sectionHead"><h2>{{t('dash.drives_title')}}</h2><DriveHealth v-if="data.health" :sample="data.health"/><div class="spacer"/>
         <span v-if="total" class="muted">{{t('web.available')}} {{pretty(free)}} / {{pretty(total)}}</span>
+        <div class="scanActions">
+        <button v-if="data.fast && !state?.admin && drives.length" class="btn" :disabled="busy" :data-tip="t('mft.speed_generic')" @click="act('admin')"><Zap/>{{t('web.adminFastScan')}}</button>
         <button v-if="drives.length>1" class="btn primary" :disabled="!data.canScan" @click="act('scan_all')"><Play/>{{t('web.scanAllDrives')}}</button>
+        </div>
       </div>
       <p v-if="!data.scan" class="muted scan-hint">{{t('web.scanHint')}}</p>
       <div class="driveGrid">

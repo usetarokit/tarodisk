@@ -206,6 +206,7 @@ class Controller:
             )
             self.home_key = key
         return dict(self.cached_home, refreshing=bool(page.refresh_step), canScan=self.can_scan(),
+                    fast=bool(app.fast_scan.get()),
                     health=self.health.snapshot(),
                     status=page.status.get() if self.refresh_page is page else '')
 

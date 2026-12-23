@@ -114,7 +114,8 @@ main {min-width:0;min-height:0;display:flex;flex-direction:column}
 .switch {top:auto;right:11px;bottom:19px;width:27px;height:27px;background:linear-gradient(145deg,#fff,#bacad9);box-shadow:0 2px 3px #294b6580,0 0 0 3px #b2c6cf}
 .spark {position:absolute;font-style:normal;color:#fff;font-size:30px;filter:drop-shadow(0 2px 3px #1470a82a)}
 .one {left:7%;top:21%}.two {right:8%;bottom:20%;font-size:22px}.three {right:17%;top:8%;font-size:15px}
-.sectionHead {justify-content:space-between;margin:1px 0 12px}
+.sectionHead {flex-wrap:wrap;justify-content:space-between;margin:1px 0 12px}
+.scanActions {display:flex;gap:10px;margin-left:auto}
 .driveGrid,.homeGrid {display:grid;gap:16px;grid-template-columns:repeat(2,minmax(0,1fr))}
 .driveGrid>:only-child {grid-column:1/-1}
 .drive {--tone:var(--accent);--bar-tone:var(--bar-accent);padding:17px 21px}

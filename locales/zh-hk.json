@@ -1,4 +1,5 @@
 {
+  "web.adminFastScan": "以管理員重新啟動，啟用 MFT 快掃",
   "web.alwaysAdmin": "一律以系統管理員身分執行",
   "web.adminHint": "下次啟動時 Windows 會要求授權。取消後以一般權限開啟。",
   "web.toTray": "縮小或按 X 時收到右下角系統匣",
