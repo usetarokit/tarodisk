@@ -396,7 +396,8 @@ class NativeScannerTests(unittest.TestCase):
             (ignored / 'package.json').write_text('{}', encoding='utf-8')
             (ignored / 'node_modules' / 'x.js').write_bytes(b'n' * 999)
 
-            old_ns = int((time.time() - 15 * 86400) * 1e9)
+            # Keep both scanners away from the day boundary despite timestamp rounding.
+            old_ns = int((time.time() - 15.5 * 86400) * 1e9)
             os.utime(rust_proj / 'Cargo.toml', ns=(old_ns, old_ns))
 
             cancel = threading.Event()

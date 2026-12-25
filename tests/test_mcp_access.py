@@ -237,6 +237,37 @@ class ConnectTests(Isolated):
         mcp_connect.disconnect('cursor')
         self.assertEqual(json.loads(config.read_text(encoding='utf-8')), before)
 
+    def test_all_local_json_clients_preserve_existing_servers(self):
+        for key in ('antigravity', 'antigravity_ide', 'antigravity_old', 'windsurf', 'gemini',
+                    'vscode', 'lmstudio', 'cursor', 'claude_desktop', 'claude_code'):
+            with self.subTest(key=key):
+                client = mcp_connect.BY_KEY[key]
+                file = mcp_connect._config(client)
+                file.parent.mkdir(parents=True, exist_ok=True)
+                original = {client.section: {'other': {'command': 'other.exe'}}}
+                file.write_text(json.dumps(original), encoding='utf-8')
+                mcp_connect.connect(key)
+                self.assertEqual(mcp_connect.state(client), 'connected')
+                self.assertEqual(json.loads(file.read_text(encoding='utf-8'))[client.section]['other'],
+                                 {'command': 'other.exe'})
+                mcp_connect.disconnect(key)
+                self.assertEqual(json.loads(file.read_text(encoding='utf-8')), original)
+
+    def test_antigravity_profiles_and_grok(self):
+        for name in ('config', 'antigravity', 'antigravity-ide'):
+            (self.home / '.gemini' / name).mkdir(parents=True)
+        (self.home / '.grok').mkdir()
+        keys = {c.key for c in mcp_connect.installed()}
+        self.assertTrue({'antigravity', 'antigravity_ide', 'grok'} <= keys)
+        self.assertNotIn('antigravity_old', keys)
+        mcp_connect.connect('antigravity')
+        self.assertTrue((self.home / '.gemini/config/mcp_config.json').is_file())
+        mcp_connect.connect('grok')
+        config = self.home / '.grok/config.toml'
+        self.assertIn('tarodisk', tomllib.loads(config.read_text())['mcp_servers'])
+        mcp_connect.disconnect('grok')
+        self.assertNotIn('tarodisk', config.read_text())
+
     def test_codex_toml_keeps_comments_and_replaces_an_old_entry(self):
         (self.home / '.codex').mkdir()
         config = self.home / '.codex' / 'config.toml'
@@ -286,6 +317,11 @@ class InsightTests(Isolated):
             db.commit()
         self.scan(root)
         database = mcp_server.newest_scan()[0]
+        # A runner's temp folder can be protected AppData. Model ordinary user media
+        # explicitly so the waste detector can include these two copies on any host.
+        with closing(sqlite3.connect(database)) as db:
+            self.assertEqual(db.execute("UPDATE files_raw SET advice='amber' WHERE ext='.mp4'").rowcount, 2)
+            db.commit()
         before = database.read_bytes()
         grown = self.call('what_changed')
         self.assertEqual(grown['grown_bytes'], 2 * len(block))

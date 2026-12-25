@@ -47,7 +47,11 @@ CLIENTS = (
     Client('vscode', 'VS Code', r'%APPDATA%\Code\User\mcp.json', r'%APPDATA%\Code\User', section='servers'),
     Client('gemini', 'Gemini CLI', r'%USERPROFILE%\.gemini\settings.json', r'%USERPROFILE%\.gemini',
            skills=r'%USERPROFILE%\.agents\skills'),
-    Client('antigravity', 'Antigravity', r'%USERPROFILE%\.gemini\antigravity\mcp_config.json', r'%USERPROFILE%\.gemini\antigravity'),
+    Client('grok', 'Grok', r'%USERPROFILE%\.grok\config.toml', r'%USERPROFILE%\.grok', section='mcp_servers'),
+    Client('antigravity', 'Antigravity', r'%USERPROFILE%\.gemini\config\mcp_config.json', r'%USERPROFILE%\.gemini\config'),
+    Client('antigravity_ide', 'Antigravity', r'%USERPROFILE%\.gemini\antigravity-ide\mcp_config.json',
+           r'%USERPROFILE%\.gemini\antigravity-ide'),
+    Client('antigravity_old', 'Antigravity', r'%USERPROFILE%\.gemini\antigravity\mcp_config.json', r'%USERPROFILE%\.gemini\antigravity'),
     Client('windsurf', 'Windsurf', r'%USERPROFILE%\.codeium\windsurf\mcp_config.json', r'%USERPROFILE%\.codeium\windsurf'),
     Client('lmstudio', 'LM Studio', r'%USERPROFILE%\.lmstudio\mcp.json', r'%USERPROFILE%\.lmstudio'),
 )
@@ -79,6 +83,9 @@ def installed():
     found = [client for client in CLIENTS if (home := _place(client.home)) and home.is_dir()]
     if any(client.key == 'claude_store' for client in found):  # the Store app does not read the other folder
         found = [client for client in found if client.key != 'claude_desktop']
+    if BY_KEY['antigravity'] in found and BY_KEY['antigravity_old'] in found:
+        if state(BY_KEY['antigravity_old']) == 'available':
+            found.remove(BY_KEY['antigravity_old'])
     return found
 
 
@@ -219,6 +226,16 @@ def _remove_skill(client, others):
 
 # ---- what the settings page calls ----
 
+def _label(client):
+    if client.key == 'antigravity_old':
+        return t('assistant.antigravity_old')
+    if client.key == 'antigravity_ide':
+        return t('assistant.antigravity_ide')
+    if client.key == 'grok':
+        return t('assistant.grok')
+    return client.label
+
+
 def connect(key):
     client = BY_KEY[key]
     try:
@@ -233,7 +250,7 @@ def connect(key):
                 _change(client, server_command())
         _add_skill(client)
     except (OSError, ValueError) as error:
-        raise OSError(t('mcp.connect_failed', name=client.label, path=_config(client))) from error
+        raise OSError(t('mcp.connect_failed', name=_label(client), path=_config(client))) from error
 
 
 def disconnect(key):
@@ -246,8 +263,8 @@ def disconnect(key):
             _change(client, None)
         _remove_skill(client, [other for other in installed() if other != client and state(other) == 'connected'])
     except (OSError, ValueError) as error:
-        raise OSError(t('mcp.connect_failed', name=client.label, path=_config(client))) from error
+        raise OSError(t('mcp.connect_failed', name=_label(client), path=_config(client))) from error
 
 
 def overview():
-    return [{'key': client.key, 'label': client.label, 'state': state(client)} for client in installed()]
+    return [{'key': client.key, 'label': _label(client), 'state': state(client)} for client in installed()]

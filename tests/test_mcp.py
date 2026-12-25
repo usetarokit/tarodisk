@@ -21,7 +21,7 @@ class ToolTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(temporary.cleanup)
-        self.data = Path(temporary.name)
+        self.data = Path(mcp_helper.long_path(temporary.name))
         folder = self.data / 'mcp'
         folder.mkdir()
         for owner, name, value in ((i18n, 'DATA_DIR', self.data), (mcp_helper, 'FOLDER', folder),
