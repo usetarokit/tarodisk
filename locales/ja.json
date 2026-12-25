@@ -271,6 +271,8 @@
   "status.cancelled": "処理を停止しました。",
   "status.aborted": "処理が中断されました。エラーメッセージを確認してください。",
   "status.restored_scan": "{when} のスキャン結果を表示中{state} · {scope} · 更新するには「スキャン開始」をクリックしてください。",
+  "status.scan_waiting_other": "別の TaroDisk / AI スキャンが実行中です（{root}）。完了後に結果を読み込みます…",
+  "status.reloaded_external_scan": "新しいスキャン結果を読み込みました（{when} · {scope}）。",
   "status.partial_tag": "（部分結果）",
   "status.detecting_comfy": "ローカルの ComfyUI、Stability Matrix、共有モデルフォルダーを検出中…",
   "status.comfy_not_found": "ComfyUI を自動検出できませんでした。「範囲と照合」からモデルとワークフローのフォルダーを追加してください。",

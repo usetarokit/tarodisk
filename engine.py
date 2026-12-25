@@ -97,9 +97,20 @@ CREATE INDEX IF NOT EXISTS duplicates_digest ON duplicates(digest);
 SCHEMA = TABLES_SCHEMA + INDEXES_SCHEMA
 
 
+FILE_ID_STRIDE = 1 << 30
+FOLDER_ID_STRIDE = 1 << 26
+STRING_ID_STRIDE = 100_000
+
+
+def id_bases(id_slot):
+    slot = int(id_slot or 0)
+    return slot * FILE_ID_STRIDE, slot * FOLDER_ID_STRIDE, slot * STRING_ID_STRIDE
+
+
 def is_normalized(connection):
     return connection.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='files_raw'"
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='files_raw' "
+        "UNION ALL SELECT 1 FROM sqlite_temp_master WHERE type='view' AND name='files_raw' LIMIT 1"
     ).fetchone() is not None
 
 RECYCLABLE = (verdict.GREEN, verdict.AMBER, '可刪除', '看情況')
@@ -169,8 +180,8 @@ def snapshot(meta):
     return meta.st_size, meta.st_mtime_ns, getattr(meta, 'st_birthtime_ns', meta.st_ctime_ns)
 
 
-def connect(database):
-    connection = sqlite3.connect(database, uri=True)
+def connect(database, *, timeout=10.0):
+    connection = sqlite3.connect(database, uri=True, timeout=timeout)
     connection.row_factory = sqlite3.Row
     connection.execute('PRAGMA trusted_schema=OFF')
     return connection
@@ -440,7 +451,7 @@ def _walk_parallel(root, policy, exclusions, excluded_names, cancel, win_managed
         raise worker_errors[0]
 
 
-def scan(connection, roots, cancel, progress, exclusions=(), *, fast=False, stage=None, trace=None, conflict_trace=None, phase=None, cache_dir=None):
+def scan(connection, roots, cancel, progress, exclusions=(), *, fast=False, stage=None, trace=None, conflict_trace=None, phase=None, cache_dir=None, id_slot=0):
     connection.execute('PRAGMA journal_mode=WAL')
     connection.execute('PRAGMA synchronous=FULL')
     connection.execute('PRAGMA temp_store=MEMORY')
@@ -448,12 +459,15 @@ def scan(connection, roots, cancel, progress, exclusions=(), *, fast=False, stag
     return _scan_core(
         connection, roots, cancel, progress, exclusions,
         fast=fast, stage=stage, trace=trace, conflict_trace=conflict_trace, phase=phase, cache_dir=cache_dir,
+        id_slot=id_slot,
     )
 
 
-def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False, stage=None, trace=None, conflict_trace=None, phase=None, cache_dir=None):
+def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False, stage=None, trace=None, conflict_trace=None, phase=None, cache_dir=None, id_slot=0):
     connection.executescript(TABLES_SCHEMA)
     connection.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+    id_slot = int(id_slot or 0)
+    file_base, folder_base, string_base = id_bases(id_slot)
     policy = Policy()
     exclusions = {normal(path) for path in exclusions}
     excluded_names = {os.path.basename(path) for path in exclusions}
@@ -466,6 +480,8 @@ def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False
     folder_ids = {}
     postorder = True
     count = total = skipped = 0
+    next_file_id = file_base + 1
+    next_issue_id = file_base + 1
     next_update = 0
 
     write_seconds = 0.0
@@ -474,22 +490,27 @@ def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False
     def sid(text):
         idx = string_ids.get(text)
         if idx is None:
-            idx = len(string_ids)
+            idx = string_base + len(string_ids)
+            if id_slot > 0 and idx >= string_base + STRING_ID_STRIDE:
+                raise OverflowError('string id overflow for drive slot')
             string_ids[text] = idx
         return idx
 
     def fid(folder_path):
         idx = folder_ids.get(folder_path)
         if idx is None:
-            idx = len(folder_ids)
+            idx = folder_base + len(folder_ids)
+            if id_slot > 0 and idx >= folder_base + FOLDER_ID_STRIDE:
+                raise OverflowError('folder id overflow for drive slot')
             folder_ids[folder_path] = idx
         return idx
 
     def issue(path, reason):
-        nonlocal skipped
+        nonlocal skipped, next_issue_id
         skipped += 1
         if skipped <= 200:
-            issues.append((path, str(reason)))
+            issues.append((next_issue_id, path, str(reason)))
+            next_issue_id += 1
 
     def flush_files():
         nonlocal write_seconds, write_batches
@@ -497,8 +518,8 @@ def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False
             if trace:
                 started = time.perf_counter()
             connection.executemany(
-                'INSERT INTO files_raw(folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime) '
-                'VALUES (?,?,?,?,?,?,?,?,?,?)',
+                'INSERT INTO files_raw(id, folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime) '
+                'VALUES (?,?,?,?,?,?,?,?,?,?,?)',
                 files,
             )
             if trace:
@@ -507,15 +528,16 @@ def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False
             files.clear()
 
     def on_batch(dir_path, parent_path, dir_size, dir_count, file_batch, issues_batch):
-        nonlocal count, total, next_update
+        nonlocal count, total, next_update, next_file_id
         folder_id = fid(dir_path)
         folder_parent[dir_path] = parent_path
         totals[dir_path] = [dir_size, dir_count]
         if file_batch:
-            files.extend(
-                (folder_id, name, ext, kind, sid(what), advice, sid(reason), sz, mt, ct)
-                for name, ext, kind, what, advice, reason, sz, mt, ct in file_batch
-            )
+            if id_slot > 0 and next_file_id + len(file_batch) > file_base + FILE_ID_STRIDE:
+                raise OverflowError('file id overflow for drive slot')
+            for name, ext, kind, what, advice, reason, sz, mt, ct in file_batch:
+                files.append((next_file_id, folder_id, name, ext, kind, sid(what), advice, sid(reason), sz, mt, ct))
+                next_file_id += 1
             count += dir_count
             total += dir_size
         if issues_batch:
@@ -650,8 +672,11 @@ def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False
                         kind, advice, reason, what = policy.classify(
                             entry.path, meta, frame.path, entry.name, ext, lower=lower_name, info=frame.info
                         )
-                        files.append((fid(frame.path), entry.name, ext, kind, sid(what), advice,
+                        if id_slot > 0 and next_file_id >= file_base + FILE_ID_STRIDE:
+                            raise OverflowError('file id overflow for drive slot')
+                        files.append((next_file_id, fid(frame.path), entry.name, ext, kind, sid(what), advice,
                                       sid(reason), *snapshot(meta)))
+                        next_file_id += 1
                         count += 1
                         total += meta.st_size
                         frame.count += 1
@@ -675,7 +700,7 @@ def _scan_core(connection, roots, cancel, progress, exclusions=(), *, fast=False
         phase('folders')
     flush_files()
     if issues:
-        connection.executemany('INSERT INTO issues(path, reason) VALUES (?, ?)', issues)
+        connection.executemany('INSERT INTO issues(id, path, reason) VALUES (?, ?, ?)', issues)
     # MFT traversal closes children before parents, including cancellation unwinding.
     # Parallel directory workers may deliver folders in either order.
     paths = folder_parent if postorder else sorted(folder_parent, key=len, reverse=True)
@@ -735,6 +760,7 @@ def scan_to_file(
     preview_db=None,
     on_preview=None,
     force_python=False,
+    id_slot=0,
 ):
     """Scan roots directly into a SQLite destination file using the native Rust engine when available."""
     dest_path = Path(destination)
@@ -749,6 +775,7 @@ def scan_to_file(
             trace=trace is not None,
             conflict_trace=conflict_trace is not None or trace is not None,
             schema_version=SCHEMA_VERSION,
+            id_slot=id_slot,
         )
         return native_scanner.run_native_scan(
             config,
@@ -791,6 +818,7 @@ def scan_to_file(
                 conflict_trace=conflict_trace,
                 phase=phase,
                 cache_dir=cache_dir,
+                id_slot=id_slot,
             )
             connection.execute('PRAGMA locking_mode=NORMAL')
             connection.execute('PRAGMA journal_mode=DELETE')
@@ -807,6 +835,7 @@ def scan_to_file(
                 conflict_trace=conflict_trace,
                 phase=phase,
                 cache_dir=cache_dir,
+                id_slot=id_slot,
             )
     finally:
         connection.close()
@@ -1539,10 +1568,19 @@ def _extend_history(directory, roots, scan_date=None, scan_keys=None, cancel=Non
 
 
 def auto_save_baseline(db_path, directory, scan_date, cancel=None, keep=BASELINE_KEEP):
-    """Add a completed scan to the baseline history of its scope, keeping the latest N days."""
-    if not db_path or not Path(db_path).is_file() or not scan_date:
+    """Add a completed scan (one DB path or a list of per-drive DB paths) to its scope's history."""
+    if not db_path or not scan_date:
         return None
-    connection = connect(Path(db_path).resolve().as_uri() + '?mode=ro')
+    if isinstance(db_path, (list, tuple)):
+        import scanstore
+        paths = [Path(p) for p in db_path if p and Path(p).is_file()]
+        if not paths:
+            return None
+        connection = scanstore.open_view(paths, readonly=True)
+    else:
+        if not Path(db_path).is_file():
+            return None
+        connection = connect(Path(db_path).resolve().as_uri() + '?mode=ro')
     try:
         roots = scan_roots(connection)
         if not roots:
@@ -2001,6 +2039,12 @@ def upgrade_game_classification(db_path, cancel=None):
             if cancel is not None and cancel():
                 raise Cancelled
             connection.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+        if all_updates or shader_updated:
+            for suffix in ('.seal', '.summary.json'):
+                try:
+                    Path(str(db_path) + suffix).unlink(missing_ok=True)
+                except OSError:
+                    pass
         return len(all_updates)
     except Cancelled:
         return 0

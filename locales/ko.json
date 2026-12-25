@@ -271,6 +271,8 @@
   "status.cancelled": "작업이 중지되었습니다.",
   "status.aborted": "작업이 중단되었습니다. 오류 메시지를 확인하세요.",
   "status.restored_scan": "{when} 스캔 결과 표시 중{state} · {scope} · 새로 고치려면 '스캔 시작'을 클릭하세요.",
+  "status.scan_waiting_other": "다른 TaroDisk / AI 스캔이 진행 중입니다({root}). 완료되면 결과를 자동으로 불러옵니다…",
+  "status.reloaded_external_scan": "새 스캔 결과를 불러왔습니다({when} · {scope}).",
   "status.partial_tag": " (부분 결과)",
   "status.detecting_comfy": "로컬 ComfyUI, Stability Matrix 및 공유 모델 폴더를 감지하는 중…",
   "status.comfy_not_found": "ComfyUI를 자동으로 찾지 못했습니다. '폴더 및 대조'를 눌러 모델과 워크플로 폴더를 직접 추가하세요.",

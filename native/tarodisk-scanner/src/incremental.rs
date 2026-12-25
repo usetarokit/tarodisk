@@ -9,9 +9,9 @@ use serde_json::json;
 use crate::classifier::{fast_to_lowercase, normal_win_path, split_ext, Classifier, FolderInfo};
 use crate::config::{EngineStrings, ScanConfig};
 use crate::db::{
-    decode_dirs_bin, finalize_db_to_delete_mode, open_fast_build_db, read_verified_blob,
+    decode_dirs_bin, finalize_db_to_delete_mode, id_bases, open_fast_build_db, read_verified_blob,
     seal_file, seal_path_for, verify_and_copy_sealed_db, write_mft_cache_blobs, AgeBlobEntry,
-    CacheMetaBlob,
+    CacheMetaBlob, FILE_ID_STRIDE, FOLDER_ID_STRIDE, STRING_ID_STRIDE,
 };
 use crate::events::Emitter;
 use crate::mft::{
@@ -1187,9 +1187,10 @@ fn try_incremental_inner(
             }
 
             // Differential stable-ID sync on folders_raw
+            let (file_base, folder_base, string_base) = id_bases(config.id_slot);
             let mut existing_folders: HashMap<String, (i64, Option<i64>, i64, i64)> =
                 HashMap::with_capacity(visible_dirs.len());
-            let mut max_folder_id: i64 = -1;
+            let mut max_folder_id: i64 = folder_base - 1;
             {
                 let mut stmt_ef = tx
                     .prepare("SELECT id, path, parent_id, size, count FROM folders_raw")
@@ -1219,6 +1220,9 @@ fn try_incremental_inner(
                     Some(&(eid, _, _, _)) => eid,
                     None => {
                         max_folder_id += 1;
+                        if config.id_slot > 0 && max_folder_id >= folder_base + FOLDER_ID_STRIDE {
+                            return Err("folder id overflow for drive slot".to_string());
+                        }
                         max_folder_id
                     }
                 };
@@ -1273,7 +1277,7 @@ fn try_incremental_inner(
 
             // Stable-ID sync on strings table
             let mut existing_strings: HashMap<String, i64> = HashMap::with_capacity(256);
-            let mut max_str_id: i64 = -1;
+            let mut max_str_id: i64 = string_base - 1;
             {
                 let mut stmt_es = tx
                     .prepare("SELECT id, val FROM strings")
@@ -1299,6 +1303,9 @@ fn try_incremental_inner(
                         id
                     } else {
                         max_str_id += 1;
+                        if config.id_slot > 0 && max_str_id >= string_base + STRING_ID_STRIDE {
+                            return Err("string id overflow for drive slot".to_string());
+                        }
                         stmt_ins_s
                             .execute(params![max_str_id, s])
                             .map_err(|e| e.to_string())?;
@@ -1310,18 +1317,29 @@ fn try_incremental_inner(
             }
 
             {
+                let mut max_file_id: i64 = tx
+                    .query_row("SELECT coalesce(max(id), 0) FROM files_raw", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                if max_file_id < file_base {
+                    max_file_id = file_base;
+                }
                 let mut stmt_ins = tx
                     .prepare(
-                        "INSERT INTO files_raw(folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime, block) \
-                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                        "INSERT INTO files_raw(id, folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime, block) \
+                         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                     )
                     .map_err(|e| e.to_string())?;
                 for (_full_path, folder_path, f) in &new_files {
+                    max_file_id += 1;
+                    if config.id_slot > 0 && max_file_id >= file_base + FILE_ID_STRIDE {
+                        return Err("file id overflow for drive slot".to_string());
+                    }
                     let fid = *folder_ids
                         .get(folder_path.as_str())
                         .ok_or_else(|| "missing folder_id".to_string())?;
                     stmt_ins
                         .execute(params![
+                            max_file_id,
                             fid,
                             &*f.name,
                             &*f.ext,
@@ -1341,13 +1359,23 @@ fn try_incremental_inner(
                 let existing_issues: i64 = tx
                     .query_row("SELECT count(*) FROM issues", [], |r| r.get(0))
                     .map_err(|e| e.to_string())?;
+                let mut max_issue_id: i64 = tx
+                    .query_row("SELECT coalesce(max(id), 0) FROM issues", [], |r| r.get(0))
+                    .map_err(|e| e.to_string())?;
+                if max_issue_id < file_base {
+                    max_issue_id = file_base;
+                }
                 let room = (MAX_ISSUES as i64 - existing_issues).max(0) as usize;
                 let mut stmt_iss = tx
-                    .prepare("INSERT INTO issues(path, reason, block) VALUES (?1,?2,?3)")
+                    .prepare("INSERT INTO issues(id, path, reason, block) VALUES (?1,?2,?3,?4)")
                     .map_err(|e| e.to_string())?;
                 for iss in new_issues.iter().take(room) {
+                    max_issue_id += 1;
+                    if config.id_slot > 0 && max_issue_id >= file_base + FILE_ID_STRIDE {
+                        return Err("issue id overflow for drive slot".to_string());
+                    }
                     stmt_iss
-                        .execute(params![&iss.path, &iss.reason, iss.block])
+                        .execute(params![max_issue_id, &iss.path, &iss.reason, iss.block])
                         .map_err(|e| e.to_string())?;
                 }
             }
@@ -1483,6 +1511,7 @@ fn load_and_verify_cache(
         || meta.rules_version != config.rules_version
         || meta.locale != config.locale
         || meta.config_hash != config.config_hash
+        || meta.id_slot != config.id_slot
         || meta.root != root
         || meta.exclusions != sorted_exclusions
     {

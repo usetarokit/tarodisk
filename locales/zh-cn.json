@@ -271,6 +271,8 @@
   "status.cancelled": "操作已停止。",
   "status.aborted": "操作已中止，请检查错误信息。",
   "status.restored_scan": "显示 {when} 的扫描结果{state} · {scope} · 如需更新请点击“开始扫描”。",
+  "status.scan_waiting_other": "另一个 TaroDisk / AI 扫描正在进行（{root}），完成后将自动加载结果…",
+  "status.reloaded_external_scan": "检测到新的扫描结果（{when} · {scope}），已自动更新。",
   "status.partial_tag": "（部分结果）",
   "status.detecting_comfy": "正在检测本地的 ComfyUI、Stability Matrix 与共享模型文件夹…",
   "status.comfy_not_found": "未自动找到 ComfyUI。请点击“范围与比对”手动添加模型和工作流文件夹。",

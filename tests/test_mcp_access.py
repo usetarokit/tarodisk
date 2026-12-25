@@ -316,7 +316,7 @@ class InsightTests(Isolated):
             db.execute('UPDATE baseline_snapshots SET captured = captured - ?', (DAY_NS,))
             db.commit()
         self.scan(root)
-        database = mcp_server.newest_scan()[0]
+        database = mcp_server.newest_scan()[0][0]
         # A runner's temp folder can be protected AppData. Model ordinary user media
         # explicitly so the waste detector can include these two copies on any host.
         with closing(sqlite3.connect(database)) as db:

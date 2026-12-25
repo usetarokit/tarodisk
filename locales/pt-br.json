@@ -271,6 +271,8 @@
   "status.cancelled": "Operação interrompida.",
   "status.aborted": "Operação abortada. Verifique a mensagem de erro.",
   "status.restored_scan": "Exibindo verificação de {when}{state} · {scope} · Clique em Iniciar Verificação para atualizar.",
+  "status.scan_waiting_other": "Outra verificação do TaroDisk ou IA está em andamento ({root}). Aguardando para reutilizar o resultado…",
+  "status.reloaded_external_scan": "Resultados de verificação mais recentes carregados ({when} · {scope}).",
   "status.partial_tag": " (parcial)",
   "status.detecting_comfy": "Detectando ComfyUI local, Stability Matrix e pastas de modelos compartilhados…",
   "status.comfy_not_found": "ComfyUI não encontrado automaticamente. Clique em Pastas e Auditoria para adicionar pastas de modelos e workflows.",

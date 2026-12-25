@@ -104,16 +104,21 @@ def keeps_scans():
 
 
 def scan(identifier, roots, fast, cancel, progress=lambda *_: None):
-    """Scan into this request's own database and return its summary."""
+    """Scan drives into the shared per-drive store (or subfolders / session-only scans into mcp/)."""
     import engine
+    import scanstore
+    roots = [scanstore.canon_root(root) for root in roots]
+    use_shared = keeps_scans() and bool(roots) and all(scanstore.is_drive_root(r) for r in roots)
+    if use_shared:
+        return _scan_shared_drives(roots, fast, cancel, progress)
+
     FOLDER.mkdir(parents=True, exist_ok=True)
     database = FOLDER / f'scan-{identifier}.sqlite'
     started = time.time()
     files, size, skipped, info = engine.scan_to_file(
         database, roots, cancel, progress, [i18n.DATA_DIR], fast=fast, cache_dir=i18n.DATA_DIR)
     if cancel.is_set():
-        for suffix in ('', '-wal', '-shm', '-journal'):
-            Path(f'{database}{suffix}').unlink(missing_ok=True)
+        scanstore.remove_database(database)
         return {'status': 'cancelled'}
     summary = {'status': 'done', 'database': database.name, 'roots': list(roots), 'files': files, 'bytes': size,
                'skipped': skipped, 'seconds': round(time.time() - started, 1), 'time': time.time(),
@@ -126,6 +131,107 @@ def scan(identifier, roots, fast, cancel, progress=lambda *_: None):
         if not old.name.startswith(database.name):
             with suppress(OSError):
                 old.unlink()
+    return summary
+
+
+def _scan_shared_drives(roots, fast, cancel, progress):
+    """Scan one or more fixed drives into shared per-drive SQLite files and update last-scan.json."""
+    import engine
+    import scanstore
+    data_dir = Path(i18n.DATA_DIR)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    started = time.time()
+    total_files = total_bytes = total_skipped = 0
+    methods = {}
+    joined = []
+    auto_baseline = i18n.read_settings().get('auto_baseline', True) is not False
+
+    for root in roots:
+        wait_started_ns = time.time_ns()
+        with scanstore.acquire_drive_lock(data_dir, root, cancel=cancel, wait=True) as lock:
+            if not lock.acquired or cancel.is_set():
+                return {'status': 'cancelled'}
+            registry = scanstore.read_registry(data_dir)
+            existing = (registry or {}).get('drives', {}).get(root) if registry and registry['version'] == 2 else None
+            if lock.waited and existing and existing['date'] >= wait_started_ns:
+                total_files += existing['count']
+                total_bytes += existing['total']
+                total_skipped += existing['skipped']
+                if existing.get('method'):
+                    methods[root] = str(existing['method'])
+                joined.append(root)
+                continue
+
+            prev_db = data_dir / existing['database'] if existing else None
+            if prev_db is not None and not prev_db.is_file():
+                prev_db = None
+            database = data_dir / scanstore.make_db_name(root)
+            one_started = time.monotonic()
+            files, size, skipped, info = engine.scan_to_file(
+                database, [root], cancel, progress, [data_dir], fast=fast,
+                cache_dir=data_dir, previous_db=prev_db, id_slot=scanstore.drive_slot(root))
+            if cancel.is_set():
+                scanstore.remove_database(database)
+                return {'status': 'cancelled'}
+            elapsed = max(0.1, round(time.monotonic() - one_started, 1))
+            captured = time.time_ns()
+            method_map = {str(k): str(v) for k, v in (info.get('methods') or {}).items()}
+            method = method_map.get(root) or next(iter(method_map.values()), '')
+            entry = {
+                'database': database.name,
+                'count': int(files),
+                'total': int(size),
+                'skipped': int(skipped),
+                'date': captured,
+                'partial': False,
+                'scope': root,
+                'elapsed': elapsed,
+                'fast': bool(fast),
+                'method': method,
+                'source': 'mcp',
+            }
+            _, retired = scanstore.publish_drives(data_dir, {root: entry}, source='mcp')
+            scanstore.clear_analysis(scanstore.analysis_db_path(data_dir))
+            for old_path in retired:
+                scanstore.remove_database(old_path)
+            scanstore.notify_updated(data_dir)
+            if auto_baseline:
+                with suppress(Exception):
+                    engine.auto_save_baseline(database, data_dir, captured, cancel)
+            total_files += files
+            total_bytes += size
+            total_skipped += skipped
+            if method:
+                methods[root] = method
+
+    if auto_baseline and not cancel.is_set():
+        all_entries = scanstore.all_drive_entries(data_dir)
+        if len(all_entries) > 1:
+            all_paths = [path for _, _, path in all_entries]
+            max_date = max(entry['date'] for _, entry, _ in all_entries)
+            with suppress(Exception):
+                engine.auto_save_baseline(all_paths, data_dir, max_date, cancel)
+
+    # Only clear an older standalone MCP scan; never clobber a concurrent subfolder scan newer than started.
+    try:
+        latest_meta = json.loads(LATEST.read_text(encoding='utf-8'))
+        latest_time = float(latest_meta.get('time', 0))
+    except (OSError, ValueError, TypeError, AttributeError):
+        latest_time = 0
+    if latest_time <= started:
+        forget_scans(FOLDER)
+    summary = {
+        'status': 'done',
+        'roots': list(roots),
+        'files': total_files,
+        'bytes': total_bytes,
+        'skipped': total_skipped,
+        'seconds': round(time.time() - started, 1),
+        'time': time.time(),
+        'methods': methods,
+    }
+    if joined:
+        summary['joined_drives'] = joined
     return summary
 
 

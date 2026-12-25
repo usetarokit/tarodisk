@@ -27,7 +27,7 @@ a = Analysis(
     ],
     # pywebview loads its native backend and Python.NET bridge dynamically.
     hiddenimports=collect_submodules('webview') + [
-        'mcp_helper', 'mcp_restore', 'mcp_insight', 'mcp_agents', 'mcp_access', 'mcp_connect', 'web_assistant',
+        'scanstore', 'mcp_helper', 'mcp_restore', 'mcp_insight', 'mcp_agents', 'mcp_access', 'mcp_connect', 'web_assistant',
         'clr', 'clr_loader', 'pythonnet',
     ],
     hookspath=[],

@@ -301,6 +301,40 @@ class NormalizedQueryPlanTests(unittest.TestCase):
         self.assertLess(len(compressed) / len(sample_entries), 30)
         self.assertNotIn(b'Users', raw)
 
+    def test_per_drive_id_slot_and_analysis_db_stay_within_budget(self):
+        import scanstore
+        count = 5000
+        slot = scanstore.drive_slot('C:\\')
+        fb, db_base, sb = engine.id_bases(slot)
+        db_path = self.root / scanstore.make_db_name('C:\\')
+        db = engine.connect(db_path)
+        try:
+            db.executescript(engine.SCHEMA)
+            now = time.time_ns()
+            db.execute("INSERT INTO strings (id, val) VALUES (?, 'Temporary files'), (?, 'Safe to remove')", (sb, sb + 1))
+            db.execute("INSERT INTO folders_raw (id, path, parent_id, size, count) VALUES (?, 'C:\\', NULL, ?, ?)",
+                       (db_base, count * 1024, count))
+            folder_count = max(1, count // 20)
+            folders = [(db_base + i, f'C:\\Users\\someone\\projects\\workspace-{i // 10}\\module-{i}\\build\\output',
+                        db_base, 20 * 1024, 20) for i in range(1, folder_count + 1)]
+            db.executemany('INSERT INTO folders_raw (id, path, parent_id, size, count) VALUES (?, ?, ?, ?, ?)', folders)
+            files = [(fb + idx + 1, db_base + 1 + (idx % folder_count), f'artifact-bundle-part-{idx:05d}.tmp',
+                      '.tmp', 'temp', sb, 'green', sb + 1, 1024 + (idx % 256), now, now) for idx in range(count)]
+            db.executemany(
+                'INSERT INTO files_raw (id, folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                files,
+            )
+            db.commit()
+        finally:
+            db.close()
+
+        per_file = db_path.stat().st_size / count
+        self.assertLess(per_file, 250, f'slotted per-drive DB grew to {per_file:.1f} B/file')
+
+        analysis = scanstore.ensure_analysis_db(scanstore.analysis_db_path(self.root))
+        self.assertLess(analysis.stat().st_size, 64 * 1024)
+
 
 if __name__ == '__main__':
     unittest.main()

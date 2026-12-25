@@ -346,6 +346,8 @@ class Controller:
         mcp_helper.SHOW.unlink(missing_ok=True)
         if age >= 120 or not os.path.isdir(path):
             return
+        if hasattr(app, 'check_external_scan'):
+            app.check_external_scan()
         try:
             row = None if loading or app.db is None else app.db.execute(
                 'SELECT path FROM folders WHERE path = ? COLLATE NOCASE', (path,)).fetchone()
@@ -369,6 +371,8 @@ class Controller:
                 self.dialogs.extra(args['id'], args.get('key'), args.get('value'))
         elif name == 'navigate' and args.get('mode') in self.desktop.PAGE_KEYS | set(self.desktop.modes()):
             self.home_key = None
+            if hasattr(app, 'check_external_scan'):
+                app.check_external_scan()
             app.show(args['mode'])
         elif name in ('drive', 'scope') and args.get('root') in dict(app.drive_list) and self.can_scan():
             app.scope.set(args['root'])

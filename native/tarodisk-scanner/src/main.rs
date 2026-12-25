@@ -551,7 +551,7 @@ fn run() -> i32 {
     if let Some(ref preview_path) = config.preview_db {
         emitter.phase("preview");
         if let Ok(stats) =
-            write_preview_db(preview_path, &result, config.schema_version, config.now_ns)
+            write_preview_db(preview_path, &result, config.schema_version, config.now_ns, config.id_slot)
         {
             emitter.preview_ready(
                 preview_path,

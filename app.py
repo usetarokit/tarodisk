@@ -41,6 +41,7 @@ import historypage
 import gamespage
 import memory
 import native_scanner
+import scanstore
 import scansummary
 import selfupdate
 import updates
@@ -294,10 +295,10 @@ def count_statement(statement, *, normalized=False):
             ('SELECT f.* FROM files f', 'SELECT f.id FROM files_raw f'),
             ('SELECT f.*, d.digest, d.reclaim FROM duplicates d CROSS JOIN files f ON f.id=d.id',
              'SELECT f.id FROM duplicates d CROSS JOIN files_raw f ON f.id=d.id'),
-            ('SELECT f.*, g.previous, g.delta, g.change FROM files f JOIN growth g ON f.id=g.id',
-             'SELECT f.id FROM files_raw f JOIN growth g ON f.id=g.id'),
-            ('SELECT f.*, p.rank, p.estimate, p.action, p.keep FROM files f JOIN plan p ON f.id=p.id',
-             'SELECT f.id FROM files_raw f JOIN plan p ON f.id=p.id'),
+            ('SELECT f.*, g.previous, g.delta, g.change FROM growth g CROSS JOIN files f ON f.id=g.id',
+             'SELECT f.id FROM growth g CROSS JOIN files_raw f ON f.id=g.id'),
+            ('SELECT f.*, p.rank, p.estimate, p.action, p.keep FROM plan p CROSS JOIN files f ON f.id=p.id',
+             'SELECT f.id FROM plan p CROSS JOIN files_raw f ON f.id=p.id'),
         )
         for old, new in prefixes:
             if statement.startswith(old):
@@ -693,7 +694,17 @@ class App:
         self.root = root
         self.index_directory = Path(index_directory)
         self.database = None
-        self.summary_rows = None  # pre-added chart totals for self.database (scansummary), or None
+        self.active_databases = []
+        self.drive_databases = {}
+        self.analysis_database = scanstore.analysis_db_path(self.index_directory)
+        self._use_analysis_db = False
+        self.last_loaded_updated_ns = 0
+        self.pending_external_reload = False
+        self.pending_databases = []
+        self.session_scans = []
+        self.update_watch_stop = threading.Event()
+        self._stop_update_watch = None
+        self.summary_rows = None  # pre-added chart totals for active scan DB(s), or None
         self.summary_token = 0
         self.db = None
         self.pending_database = None
@@ -808,6 +819,11 @@ class App:
         self.restore_scan()
         self.sweep_leftovers()
         self.restore_models()
+        self._stop_update_watch = scanstore.watch_updates(
+            self.index_directory,
+            lambda: self.events.put(('external_scan_updated', None)),
+            self.update_watch_stop,
+        )
         if start_scope and start_scope in [path for path, _ in self.drive_list]:
             self.scope.set(start_scope)
         target_page = start_page if start_page in (PAGE_KEYS | set(modes())) else 'dashboard'
@@ -1223,10 +1239,25 @@ class App:
             self.db.close()
             self.db = None
         self._close_preview_db(remove_file=True)
-        for pending in (self.database, self.pending_database, self.pending_preview, self.session_scan):
+        for pending in (
+            self.database,
+            self.pending_database,
+            self.pending_preview,
+            self.session_scan,
+            *getattr(self, 'active_databases', ()),
+            *getattr(self, 'pending_databases', ()),
+            *getattr(self, 'session_scans', ()),
+        ):
             if pending is not None:
                 remove_database(pending)
         self.database = self.pending_database = self.pending_preview = self.session_scan = None
+        self.active_databases = []
+        self.drive_databases = {}
+        self.pending_databases = []
+        self.session_scans = []
+        self._use_analysis_db = False
+        self.last_loaded_updated_ns = 0
+        self.pending_external_reload = False
         self.summary_rows = None
         self.baseline_cancel.set()
         with self.baseline_lock:
@@ -1472,6 +1503,21 @@ class App:
             notes.pack(fill='x')
             text.bind('<Configure>', lambda event: notes.configure(wraplength=max(1, event.width)))
 
+    def _active_db_list(self):
+        active = getattr(self, 'active_databases', None)
+        if active:
+            return [Path(p) for p in active if p]
+        if getattr(self, 'database', None) is not None:
+            return [Path(self.database)]
+        return []
+
+    def _open_workspace(self, db_paths=None, *, readonly=False, use_analysis=None):
+        paths = [Path(p) for p in (db_paths if db_paths is not None else self._active_db_list()) if p]
+        if use_analysis is None:
+            use_analysis = bool(getattr(self, '_use_analysis_db', False))
+        analysis_db = getattr(self, 'analysis_database', None) if use_analysis else None
+        return scanstore.open_view(paths, analysis_db=analysis_db, readonly=readonly)
+
     @property
     def result_db(self):
         return self.preview_db if self.job == 'scan' else self.db
@@ -1536,31 +1582,32 @@ class App:
             roots = [scope]
         if not roots:
             return
-        fd, destination = tempfile.mkstemp(prefix='scan-', suffix='.sqlite', dir=self.index_directory)
-        os.close(fd)
-        fd_prev, preview_path = tempfile.mkstemp(prefix='preview-', suffix='.sqlite', dir=self.index_directory)
-        os.close(fd_prev)
-        Path(preview_path).unlink(missing_ok=True)
-        self._close_preview_db(remove_file=True)
-        self.pending_database = Path(destination)
-        self.pending_preview = Path(preview_path)
+        roots = [scanstore.canon_root(r) for r in roots]
         choice = 'all' if scope == scope_all() else 'custom' if scope == scope_custom() else scope
         self.pending_scope = choice, self.selected_folder
         self.scan_started = time.monotonic()
         self.scan_method = t('status.preparing_scan')
         fast = self.fast_scan.get()
         self.scan_fast = fast
-        prev_meta = read_scan_metadata(self.index_directory) if self._keep_scan_db_enabled() else None
+        keep_db = self._keep_scan_db_enabled()
+        is_drive_scan = choice != 'custom' and all(scanstore.is_drive_root(r) for r in roots)
+        prev_registry = scanstore.read_registry(self.index_directory) if keep_db else None
+        prev_meta = read_scan_metadata(self.index_directory) if keep_db else None
         # Compare with the last scan that used the same method: the MFT scan needs administrator rights.
         self.scan_previous = previous_scan_seconds(prev_meta, ', '.join(roots), fast and self.is_admin)
-        if self._keep_scan_db_enabled():
-            prev_db = (
-                self.index_directory / prev_meta['database']
-                if prev_meta and not prev_meta.get('partial') and (self.index_directory / prev_meta['database']).is_file()
-                else None
-            )
+        self._close_preview_db(remove_file=True)
+        self.pending_database = None
+        self.pending_preview = None
+        self.pending_databases = []
+
+        if not is_drive_scan or len(roots) == 1:
+            fd_prev, preview_path = tempfile.mkstemp(prefix='preview-', suffix='.sqlite', dir=self.index_directory)
+            os.close(fd_prev)
+            Path(preview_path).unlink(missing_ok=True)
+            self.pending_preview = Path(preview_path)
         else:
-            prev_db = self.session_scan if self.session_scan and self.session_scan.is_file() else None
+            preview_path = None
+
         self.scan_detail = t('status.preparing_scan_ellipsis')
         self.folder = None
         self.metrics[0].set('0')
@@ -1584,7 +1631,7 @@ class App:
             self.events.put(('scan_preview', payload))
 
         def log_conflict(event, **fields):
-            record = dict(event=event, timestamp_ns=time.time_ns(), scan=Path(destination).name, **fields)
+            record = dict(event=event, timestamp_ns=time.time_ns(), scan=str(fields.get('scan', '')), **fields)
             log = self.index_directory / 'mft-conflicts.jsonl'
             try:
                 if log.is_file() and log.stat().st_size > CONFLICT_LOG_LIMIT:
@@ -1594,15 +1641,152 @@ class App:
             except OSError:
                 pass  # An unavailable diagnostic file must not stop the inventory.
 
-        def task():
-            count, total, skipped, scan_info = engine.scan_to_file(
-                destination, roots, self.cancel, self.report, (self.index_directory,),
-                fast=fast, stage=stage, conflict_trace=log_conflict, phase=phase,
-                cache_dir=self.index_directory, previous_db=prev_db,
-                preview_db=preview_path, on_preview=on_preview,
-            )
-            methods.update(scan_info.get('methods') or {})
-            return count, total, skipped, self.cancel.is_set(), ', '.join(roots), methods
+        if is_drive_scan:
+            def task():
+                created_dbs = []
+                new_entries = {}
+                done_count = done_total = done_skipped = 0
+                joined_roots = []
+                all_elapsed = 0.0
+                retired_all = []
+                last_reg = None
+                for root in roots:
+                    if self.cancel.is_set():
+                        break
+                    wait_started_ns = time.time_ns()
+                    with scanstore.acquire_drive_lock(
+                        self.index_directory,
+                        root,
+                        cancel=self.cancel,
+                        wait=True,
+                        on_wait=lambda r=root: self.events.put(
+                            ('scan_stage', (r, t('status.scan_waiting_other', root=r), False))
+                        ),
+                    ) as lock:
+                        if not lock.acquired or self.cancel.is_set():
+                            break
+
+                        latest_reg = scanstore.read_registry(self.index_directory) if keep_db else None
+                        existing = (
+                            latest_reg.get('drives', {}).get(root)
+                            if latest_reg and latest_reg['version'] == 2
+                            else None
+                        )
+                        if lock.waited and existing and existing['date'] >= wait_started_ns:
+                            done_count += existing['count']
+                            done_total += existing['total']
+                            done_skipped += existing['skipped']
+                            if existing.get('method'):
+                                methods[root] = str(existing['method'])
+                            joined_roots.append(root)
+                            continue
+
+                        prev_db = None
+                        if keep_db and existing:
+                            cand = self.index_directory / existing['database']
+                            if cand.is_file():
+                                prev_db = cand
+                        elif not keep_db:
+                            for sdb in self.session_scans:
+                                if sdb.name.startswith(f'scan-{scanstore.drive_key(root)}-') and sdb.is_file():
+                                    prev_db = sdb
+                                    break
+
+                        dest = self.index_directory / scanstore.make_db_name(root)
+                        created_dbs.append(dest)
+                        self.pending_databases.append(dest)
+                        self.pending_database = dest
+                        one_started = time.monotonic()
+
+                        base_c, base_t, base_s = done_count, done_total, done_skipped
+
+                        def drive_report(c, tot, sk, cur_path, bc=base_c, bt=base_t, bs=base_s):
+                            self.report(bc + c, bt + tot, bs + sk, cur_path)
+
+                        count, total, skipped, scan_info = engine.scan_to_file(
+                            dest, [root], self.cancel, drive_report, (self.index_directory,),
+                            fast=fast, stage=stage, conflict_trace=log_conflict, phase=phase,
+                            cache_dir=self.index_directory, previous_db=prev_db,
+                            preview_db=preview_path, on_preview=on_preview if preview_path else None,
+                            id_slot=scanstore.drive_slot(root),
+                        )
+                        one_elapsed = max(0.1, round(time.monotonic() - one_started, 1))
+                        all_elapsed += one_elapsed
+                        done_count += count
+                        done_total += total
+                        done_skipped += skipped
+                        drive_methods = scan_info.get('methods') or {}
+                        methods.update(drive_methods)
+                        if not self.cancel.is_set():
+                            entry = {
+                                'database': dest.name,
+                                'count': int(count),
+                                'total': int(total),
+                                'skipped': int(skipped),
+                                'date': time.time_ns(),
+                                'partial': False,
+                                'scope': root,
+                                'elapsed': one_elapsed,
+                                'fast': bool(fast and self.is_admin),
+                                'method': str(drive_methods.get(root) or ''),
+                                'source': 'ui',
+                            }
+                            new_entries[root] = entry
+                            if keep_db:
+                                active_scope = 'all' if choice == 'all' else roots[0]
+                                last_reg, retired = scanstore.publish_drives(
+                                    self.index_directory, {root: entry},
+                                    active_scope=active_scope, active_roots=roots, source='ui',
+                                )
+                                retired_all.extend(retired)
+                                scanstore.clear_analysis(self.analysis_database)
+                                scanstore.notify_updated(self.index_directory)
+
+                stopped = self.cancel.is_set()
+                extra = {
+                    'drive_scan': True,
+                    'created_dbs': created_dbs,
+                    'new_entries': new_entries,
+                    'joined_roots': joined_roots,
+                    'roots': roots,
+                    'choice': choice,
+                    'registry': last_reg,
+                    'retired': retired_all,
+                }
+                if not stopped and keep_db and (new_entries or joined_roots):
+                    if not new_entries:
+                        # Every requested drive was joined from a concurrent fresh scan.
+                        active_scope = 'all' if choice == 'all' else roots[0]
+                        reg = scanstore.read_registry(self.index_directory)
+                        if reg and reg['version'] == 2 and reg.get('active_scope') != active_scope:
+                            reg, _ = scanstore.publish_drives(
+                                self.index_directory, {},
+                                active_scope=active_scope, active_roots=roots, source='ui',
+                            )
+                        extra['registry'] = reg
+                return done_count, done_total, done_skipped, stopped, ', '.join(roots), methods, extra
+        else:
+            dest = self.index_directory / scanstore.make_db_name(roots[0])
+            self.pending_database = dest
+            self.pending_databases = [dest]
+            prev_db = None
+            if keep_db and prev_registry and prev_registry['version'] == 2 and prev_registry.get('custom'):
+                cand = self.index_directory / prev_registry['custom']['database']
+                if cand.is_file():
+                    prev_db = cand
+            elif not keep_db and self.session_scan and self.session_scan.is_file():
+                prev_db = self.session_scan
+
+            def task():
+                count, total, skipped, scan_info = engine.scan_to_file(
+                    dest, roots, self.cancel, self.report, (self.index_directory,),
+                    fast=fast, stage=stage, conflict_trace=log_conflict, phase=phase,
+                    cache_dir=self.index_directory, previous_db=prev_db,
+                    preview_db=preview_path, on_preview=on_preview, id_slot=0,
+                )
+                methods.update(scan_info.get('methods') or {})
+                return count, total, skipped, self.cancel.is_set(), ', '.join(roots), methods
+
         self.launch('scan', t('status.preparing_scan_ellipsis'), task)
         self.tick_scan()
         self.fast_check.state(['disabled'])
@@ -1640,7 +1824,7 @@ class App:
         if minimum is None:
             return
         def task():
-            connection = engine.connect(self.database)
+            connection = self._open_workspace(readonly=False)
             try:
                 return engine.compare(connection, minimum, self.cancel, self.report)
             finally:
@@ -1705,8 +1889,12 @@ class App:
                 continue
             if event == 'summary':
                 database, token, rows = value
-                if database == self.database and token == getattr(self, 'summary_token', token):
+                active_tuple = tuple(self._active_db_list())
+                if (database == self.database or database == active_tuple) and token == getattr(self, 'summary_token', token):
                     self.summary_rows = rows
+                continue
+            if event == 'external_scan_updated':
+                self.check_external_scan()
                 continue
             if event == 'count':
                 token, key, total = value
@@ -1747,7 +1935,7 @@ class App:
                         self.auto_compare_growth()
                 continue
             if event == 'db_upgraded':
-                if self.database == value:
+                if self.database == value or Path(value) in self._active_db_list():
                     self.viz_cache = None
                     self.page_count = (None, None)
                     self.plan_info = None
@@ -1838,10 +2026,21 @@ class App:
             if self.pending_preview is not None:
                 remove_database(self.pending_preview)
                 self.pending_preview = None
+            pending_multi = list(getattr(self, 'pending_databases', ()))
             try:
                 if event == 'done':
-                    if self.ask_keep_partial(self.pending_database, value):
+                    extra = value[6] if len(value) > 6 else None
+                    if extra and extra.get('drive_scan'):
+                        if self.ask_keep_partial(self.pending_database, value):
+                            self.pending_database = None
+                            self.pending_databases = []
+                        else:
+                            self._finish_drive_scan(value, extra)
+                            self.pending_database = None
+                            self.pending_databases = []
+                    elif self.ask_keep_partial(self.pending_database, value):
                         self.pending_database = None  # the question owns the file now
+                        self.pending_databases = []
                     else:
                         self.finish_scan(self.pending_database, value)
                     if self.database == self.pending_database:
@@ -1849,9 +2048,15 @@ class App:
             except (OSError, sqlite3.Error) as error:
                 event, value = 'error', str(error)
             finally:
-                if self.pending_database is not None:
-                    remove_database(self.pending_database)
-                    self.pending_database = None
+                active_set = set(self._active_db_list())
+                session_set = set(getattr(self, 'session_scans', ()))
+                referenced = scanstore.referenced_databases(self.index_directory)
+                for leftover in [*pending_multi, self.pending_database]:
+                    if (leftover is not None and leftover not in active_set
+                            and leftover not in session_set and leftover.name not in referenced):
+                        remove_database(leftover)
+                self.pending_database = None
+                self.pending_databases = []
         elif job == 'compare' and event == 'done':
             self.dupe_summary = value[:4]
             self.dupe_issues = value[4]
@@ -1905,26 +2110,37 @@ class App:
         self.update_next_bar()
         self.refresh(preserve_scroll=preserve_scan_scroll)
         self.page_finished()
+        if getattr(self, 'pending_external_reload', False) and not self.job and not self.cleanup_active:
+            self.pending_external_reload = False
+            self.check_external_scan()
 
     def ask_keep_partial(self, database, value):
         """In the web window, ask in its own dialog whether to look at a stopped scan. True when asked."""
         count, stopped = value[0], value[3]
         if devpages.web_dialogs is None or not stopped or not count:
             return False
+        extra = value[6] if len(value) > 6 else None
+        created = list(extra.get('created_dbs', ())) if extra else ([database] if database is not None else [])
         self.status.set(t('status.scan_kept') if self.db is not None else t('status.cancelled'))
         answered = {'done': False}
 
         def keep():
             answered['done'] = True
             if self.job or self.closing:
-                remove_database(database)
+                for path in created:
+                    remove_database(path)
                 return
             try:
-                self.finish_scan(database, value, keep_partial=True)
+                if extra and extra.get('drive_scan'):
+                    self._finish_drive_scan(value, extra, keep_partial=True)
+                else:
+                    self.finish_scan(database, value, keep_partial=True)
             except (OSError, sqlite3.Error) as error:
                 devpages.inform(self.root, t('dialog.aborted'), str(error), error=True)
-            if self.database != database:
-                remove_database(database)
+            active_set = set(self._active_db_list())
+            for path in created:
+                if path not in active_set:
+                    remove_database(path)
             self.update_cards()
             self.update_next_bar()
             self.refresh()
@@ -1932,14 +2148,111 @@ class App:
 
         def drop():
             if not answered['done']:
-                remove_database(database)
+                for path in created:
+                    remove_database(path)
 
         devpages.web_dialogs.question(t('status.scan_partial_title'), t('status.scan_partial_prompt'),
                                       t('web.view_partial'), keep, on_no=drop)
         return True
 
+    def _finish_drive_scan(self, value, extra, keep_partial=False):
+        count, total, skipped, stopped, scope, methods = value[:6]
+        created_dbs = list(extra.get('created_dbs') or ())
+        if stopped and not keep_partial and (not count or not messagebox.askyesno(
+                t('status.scan_partial_title'), t('status.scan_partial_prompt'),
+                default=messagebox.NO, parent=self.root)):
+            self.status.set(t('status.scan_kept') if self.db is not None else t('status.cancelled'))
+            return
+        elapsed = time.monotonic() - self.scan_started
+        keep_db = self._keep_scan_db_enabled()
+        persist = (not stopped) and keep_db and extra.get('registry') is not None
+        choice = extra.get('choice') or 'all'
+        roots = list(extra.get('roots') or ())
+
+        if persist:
+            registry = extra['registry']
+            entries = scanstore.active_entries(self.index_directory, registry)
+            db_paths = [path for _, _, path in entries]
+            drive_dbs = {root: path for root, _, path in entries if scanstore.is_drive_root(root)}
+            captured = max((entry['date'] for _, entry, _ in entries), default=time.time_ns())
+            count = sum(entry['count'] for _, entry, _ in entries)
+            total = sum(entry['total'] for _, entry, _ in entries)
+            skipped = sum(entry['skipped'] for _, entry, _ in entries)
+            retired = list(extra.get('retired') or ())
+            use_analysis = True
+        else:
+            db_paths = [Path(p) for p in created_dbs if Path(p).is_file()]
+            drive_dbs = {}
+            captured = time.time_ns()
+            retired = []
+            use_analysis = False  # session-only / partial scans stay in :memory:, never writing analysis.sqlite
+
+        if not db_paths:
+            self.status.set(t('status.scan_kept') if self.db is not None else t('status.cancelled'))
+            return
+
+        # Open the new workspace BEFORE closing self.db or mutating instance state.
+        connection = self._open_workspace(db_paths, readonly=False, use_analysis=use_analysis)
+        old_active = list(self._active_db_list())
+        old_sessions = list(getattr(self, 'session_scans', ()))
+        if self.db is not None:
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+        if self.session_scan is not None and self.session_scan not in db_paths:
+            remove_database(self.session_scan)
+            self.session_scan = None
+        for old_sess in old_sessions:
+            if old_sess not in db_paths:
+                remove_database(old_sess)
+
+        self._use_analysis_db = use_analysis
+        self.db = connection
+        self.active_databases = db_paths
+        self.drive_databases = drive_dbs
+        self.database = db_paths[0]
+        self.session_scans = [] if persist else list(db_paths)
+        self.session_scan = None if persist else db_paths[0]
+        if persist:
+            self.last_loaded_updated_ns = registry['updated_ns']
+            still_referenced = scanstore.referenced_databases(self.index_directory)
+            for old_path in [*retired, *old_active]:
+                if old_path.name not in still_referenced and old_path not in db_paths:
+                    remove_database(old_path)
+
+        self.start_summary(db_paths)
+        self.count, self.total, self.skipped = count, total, skipped
+        self.dupe_summary, self.dupe_issues = None, []
+        self.baseline_info = self.plan_info = None
+        self.growth_selected_path = None
+        self.scan_date, self.partial, self.scan_scope = captured, stopped, scope
+        label = t('status.scan_stopped') if stopped else t('status.scan_done')
+        self.next_steps_wanted = not stopped
+        modes = ' ｜ '.join(f'{root} {method}' for root, method in methods.items()) or scope
+        summary = t('status.scan_summary', label=label, elapsed=elapsed, skipped=skipped, modes=modes)
+        if self.scan_previous and not stopped:
+            summary += ' · ' + t('status.scan_previous', previous=duration_text(self.scan_previous))
+        if not stopped and count and elapsed > 0 and choice != 'custom':
+            method = 'mft' if self.scan_fast and self.is_admin else 'walk'
+            rates = dict(i18n.read_settings().get('scan_rates') or {})
+            rates[method] = count / elapsed
+            i18n.update_settings(scan_rates=rates)
+            self.root.after_idle(self.update_mft_status)
+        if not stopped and not keep_db:
+            summary += ' · ' + t('settings.session_mode_badge')
+        self.status.set(summary)
+        if persist:
+            if self._auto_baseline_enabled():
+                self.schedule_auto_baseline(db_paths, captured)
+            if self.mode == 'growth':
+                self.root.after(80, self.auto_compare_growth)
+        settings_page = getattr(self, 'pages', {}).get('settings')
+        if settings_page is not None:
+            settings_page.refresh_storage()
+
     def finish_scan(self, database, value, keep_partial=False):
-        count, total, skipped, stopped, scope, methods = value
+        count, total, skipped, stopped, scope, methods = value[:6]
         if stopped and not keep_partial and (not count or not messagebox.askyesno(
                 t('status.scan_partial_title'), t('status.scan_partial_prompt'),
                 default=messagebox.NO, parent=self.root)):
@@ -1952,6 +2265,7 @@ class App:
         keep_db = self._keep_scan_db_enabled()
         persist = (not stopped) and keep_db
         previous = None
+        retired = []
         try:
             connection.execute('SELECT 1 FROM files LIMIT 1').fetchone()
             if persist:
@@ -1960,7 +2274,13 @@ class App:
                         'date': captured, 'partial': False, 'scope': scope, 'choice': choice, 'folder': folder,
                         'elapsed': max(0.1, round(elapsed, 1)),
                         'fast': self.scan_fast and self.is_admin}  # the method used, not the checkbox
-                write_scan_metadata(self.index_directory, meta)
+                if choice == 'custom':
+                    reg, retired = scanstore.publish_custom(self.index_directory, meta, source='ui')
+                    self.last_loaded_updated_ns = reg['updated_ns']
+                    scanstore.clear_analysis(getattr(self, 'analysis_database', self.index_directory / 'analysis.sqlite'))
+                    scanstore.notify_updated(self.index_directory)
+                else:
+                    write_scan_metadata(self.index_directory, meta)
         except (OSError, sqlite3.Error):
             connection.close()
             raise
@@ -1969,7 +2289,17 @@ class App:
             self.db.close()
         if self.session_scan is not None and self.session_scan != database:
             remove_database(self.session_scan)
+        for old_sess in list(getattr(self, 'session_scans', ())):
+            if old_sess != database:
+                remove_database(old_sess)
         self.database, self.db = database, connection
+        if hasattr(self, 'active_databases'):
+            self.active_databases = [database]
+        if hasattr(self, 'drive_databases'):
+            self.drive_databases = {}
+        if hasattr(self, 'session_scans'):
+            self.session_scans = []
+        self._use_analysis_db = False
         self.start_summary(database)
         self.session_scan = database if not persist else None
         self.count, self.total, self.skipped = count, total, skipped
@@ -1994,7 +2324,11 @@ class App:
             summary += ' · ' + t('settings.session_mode_badge')
         self.status.set(summary)
         if persist:
-            if previous and previous['database'] != database.name:
+            if retired:
+                for old_path in retired:
+                    if old_path.name != database.name:
+                        remove_database(old_path)
+            elif previous and previous['database'] != database.name:
                 remove_database(self.index_directory / previous['database'])
             if self._auto_baseline_enabled():
                 self.schedule_auto_baseline(database, captured)
@@ -2017,25 +2351,31 @@ class App:
             self.next_bar.pack_forget()
 
     def start_summary(self, database):
-        """Have the chart totals of this scan ready: from its sidecar, or added up once in the background."""
+        """Have the chart totals ready: from sidecar(s), or added up once in the background."""
         self.summary_token += 1
         token = self.summary_token
-        self.summary_rows = scansummary.load(database)
+        paths = [Path(p) for p in database] if isinstance(database, (list, tuple)) else [Path(database)]
+        if len(paths) == 1:
+            self.summary_rows = scansummary.load(paths[0])
+            event_key = paths[0]
+        else:
+            self.summary_rows = scansummary.load_many(paths)
+            event_key = tuple(paths)
         if self.summary_rows is not None:
             return
 
         def work():
             try:
-                rows = scansummary.build(database)
+                rows = scansummary.build(paths[0]) if len(paths) == 1 else scansummary.build_many(paths)
             except (OSError, sqlite3.Error):
                 return  # the charts keep adding up the database themselves
             if rows is not None:
-                self.events.put(('summary', (database, token, rows)))
+                self.events.put(('summary', (event_key, token, rows)))
 
         threading.Thread(target=work, daemon=True).start()
 
-    def refresh_summary(self):
-        """Files were removed from the scan: drop the old chart totals and add them up again.
+    def refresh_summary(self, affected=None):
+        """Files were removed from the scan: drop affected chart totals and add them up again.
 
         The sidecar must go too. Its stamp is the main database file, which in WAL mode may not change
         until a checkpoint, so it would still look current.
@@ -2043,67 +2383,164 @@ class App:
         self.summary_token += 1
         self.summary_rows = None
         self.viz_cache = None
-        if self.database is None:
+        active = self._active_db_list()
+        if not active:
             return
-        try:
-            scansummary.summary_path(self.database).unlink(missing_ok=True)
-        except OSError:
-            pass
-        self.start_summary(self.database)
+        to_drop = affected if affected else active
+        for db_path in to_drop:
+            try:
+                scansummary.summary_path(db_path).unlink(missing_ok=True)
+            except OSError:
+                pass
+        self.start_summary(active[0] if len(active) == 1 else active)
 
-    def restore_scan(self):
-        """Show the previous scan right away; a new scan only starts when the user asks."""
-        if not self._keep_scan_db_enabled():
-            return
+    def _load_registry_state(self, registry, *, is_external=False):
+        """Open active scan DB(s) from a registry dict and update App fields."""
+        entries = scanstore.active_entries(self.index_directory, registry)
+        if not entries:
+            return False
+        db_paths = [path for _, _, path in entries]
+        use_analysis = registry['version'] == 2 or len(db_paths) > 1
+        old_paths = list(self._active_db_list())
+        prev_use_analysis = getattr(self, '_use_analysis_db', False)
+        self._use_analysis_db = use_analysis
         try:
-            meta = read_scan_metadata(self.index_directory)
-            if meta is None:
-                return
-            database = self.index_directory / meta['database']
-            if not database.is_file():
-                return
-            connection = engine.connect(database.as_uri() + '?mode=rw')
-        except (OSError, ValueError, KeyError, sqlite3.Error):
-            return
+            connection = self._open_workspace(db_paths, readonly=False)
+        except (OSError, ValueError, sqlite3.Error):
+            self._use_analysis_db = prev_use_analysis
+            return False
         try:
             columns = {row[1] for row in connection.execute('PRAGMA table_info(files)')}
             if 'what' not in columns:
-                raise sqlite3.Error('older index format')
-            user_version = connection.execute('PRAGMA user_version').fetchone()[0]
+                # TEMP VIEW files needs query pragma check via SELECT
+                connection.execute('SELECT what FROM files LIMIT 0')
             groups, reclaim = connection.execute(
                 'SELECT count(*), coalesce(sum(r), 0) FROM (SELECT max(reclaim) AS r FROM duplicates GROUP BY digest)').fetchone()
         except sqlite3.Error:
             connection.close()
-            return
-        self.database, self.db = database, connection
-        self.start_summary(database)
-        self.count, self.total, self.skipped = meta['count'], meta['total'], meta['skipped']
-        self.scan_date, self.partial = meta['date'], meta.get('partial', False)
-        self.scan_scope = meta.get('scope', '')
-        if meta.get('folder'):
-            self.selected_folder = meta['folder']
-        saved_choice = meta.get('choice')
+            self._use_analysis_db = prev_use_analysis
+            return False
+
+        # Cancel any in-flight view query so old DB handles release promptly.
+        if is_external:
+            self.view_token += 1
+            vc = getattr(self, 'view_connection', None)
+            if vc is not None:
+                try:
+                    vc.interrupt()
+                except sqlite3.Error:
+                    pass
+
+        if self.db is not None:
+            try:
+                self.db.close()
+            except sqlite3.Error:
+                pass
+
+        self.db = connection
+        self.active_databases = db_paths
+        self.drive_databases = {root: path for root, _, path in entries if scanstore.is_drive_root(root)}
+        self.database = db_paths[0]
+        self.last_loaded_updated_ns = registry['updated_ns']
+
+        if is_external:
+            still_referenced = scanstore.referenced_databases(self.index_directory)
+            for old_path in old_paths:
+                if old_path.name not in still_referenced and old_path not in db_paths:
+                    remove_database(old_path)
+
+        self.start_summary(db_paths)
+        self.count = sum(entry['count'] for _, entry, _ in entries)
+        self.total = sum(entry['total'] for _, entry, _ in entries)
+        self.skipped = sum(entry['skipped'] for _, entry, _ in entries)
+        self.scan_date = max(entry['date'] for _, entry, _ in entries)
+        self.partial = any(entry.get('partial', False) for _, entry, _ in entries)
+        if registry['version'] == 1:
+            self.scan_scope = registry['legacy'].get('scope', '')
+            if registry['legacy'].get('folder'):
+                self.selected_folder = registry['legacy']['folder']
+        else:
+            scope = registry.get('active_scope') or ''
+            if scope == 'custom' and registry.get('custom'):
+                self.scan_scope = registry['custom'].get('folder') or registry['custom'].get('scope', '')
+                if registry['custom'].get('folder'):
+                    self.selected_folder = registry['custom']['folder']
+            else:
+                self.scan_scope = ', '.join(root for root, _, _ in entries)
+
+        saved_choice = registry.get('active_scope') if registry['version'] == 2 else registry['legacy'].get('choice')
         if saved_choice in ('all', '所有本機固定磁碟'):
             self.scope.set(scope_all())
         elif saved_choice in ('custom', '自訂資料夾'):
             self.scope.set(scope_custom())
         elif saved_choice in [path for path, _ in self.drive_list]:
             self.scope.set(saved_choice)
-        if groups:
-            self.dupe_summary = (0, groups, reclaim, 0)
+
+        self.dupe_summary = (0, groups, reclaim, 0) if groups else None
+        if is_external:
+            self.dupe_issues = []
+            self.baseline_info = self.plan_info = None
+            self.growth_selected_path = None
+            self.download_cache = (None, [])
+            self.download_root_sources = []
+            self.page_count = (None, None)
+            self.viz_cache = None
+            self.pending_viz_key = None
+
         when = datetime.fromtimestamp(self.scan_date / 1e9).strftime('%Y-%m-%d %H:%M')
-        state = t('status.partial_tag') if self.partial else ''
-        self.status.set(t('status.restored_scan', when=when, state=state, scope=self.scan_scope))
+        if is_external:
+            self.status.set(t('status.reloaded_external_scan', when=when, scope=self.scan_scope))
+        else:
+            state = t('status.partial_tag') if self.partial else ''
+            self.status.set(t('status.restored_scan', when=when, state=state, scope=self.scan_scope))
         self.update_cards()
-        if not self.partial and self.scan_date and self._auto_baseline_enabled():
-            self.schedule_auto_baseline(self.database, self.scan_date)
-        if user_version < engine.SCHEMA_VERSION:
-            self.schedule_db_upgrade(self.database)
+        if is_external:
+            if self.active_page not in PAGE_KEYS:
+                self.refresh(preserve_scroll=False)
+            self.page_finished()
+        else:
+            if not self.partial and self.scan_date and self._auto_baseline_enabled():
+                self.schedule_auto_baseline(db_paths, self.scan_date)
+            for db_path in db_paths:
+                c = None
+                try:
+                    c = engine.connect(db_path.resolve().as_uri() + '?mode=ro')
+                    ver = c.execute('PRAGMA user_version').fetchone()[0]
+                except sqlite3.Error:
+                    continue
+                finally:
+                    if c is not None:
+                        c.close()
+                if ver < engine.SCHEMA_VERSION:
+                    self.schedule_db_upgrade(db_path)
+        return True
+
+    def check_external_scan(self):
+        """Reload shared scan DB(s) if another process (e.g. MCP) published newer data."""
+        if getattr(self, 'closing', False) or not self._keep_scan_db_enabled():
+            return False
+        registry = scanstore.read_registry(self.index_directory)
+        if registry is None:
+            return False
+        if registry['updated_ns'] <= getattr(self, 'last_loaded_updated_ns', 0):
+            return False
+        if self.job or getattr(self, 'cleanup_active', False):
+            self.pending_external_reload = True
+            return False
+        return self._load_registry_state(registry, is_external=True)
+
+    def restore_scan(self):
+        """Show the previous scan right away; a new scan only starts when the user asks."""
+        if not self._keep_scan_db_enabled():
+            return
+        registry = scanstore.read_registry(self.index_directory)
+        if registry is None:
+            return
+        self._load_registry_state(registry, is_external=False)
 
     def sweep_leftovers(self):
         """Delete scans left behind by a crash or a forced close, off the window's thread."""
-        meta = read_scan_metadata(self.index_directory)
-        keep = meta['database'] if meta else None
+        keep = scanstore.referenced_databases(self.index_directory)
         directory = self.index_directory
         threading.Thread(target=lambda: sweep_leftover_scans(directory, keep), daemon=True).start()
         self.upgrade_old_baselines()
@@ -2172,16 +2609,16 @@ class App:
             self.card_bars[2].set_ratio(0, charts.VERDICT_COLORS['green'])
             dupe_ratio = min(1.0, self.dupe_summary[2] / self.total) if self.dupe_summary and self.total else 0
             self.card_bars[3].set_ratio(dupe_ratio, charts.VERDICT_COLORS['amber'])
+        is_preview = (self.job == 'scan' and self.preview_db is not None)
         db_path = self.active_database_path
         if db_path is None:
             return
-        uri = db_path.resolve().as_uri() + '?mode=ro'
 
         def work():
             connection = None
             total = None
             try:
-                connection = engine.connect(uri)
+                connection = scanstore.open_view([db_path], readonly=True) if is_preview else self._open_workspace(readonly=True)
                 tbl = 'files_raw' if engine.is_normalized(connection) else 'files'
                 total = connection.execute(
                     f'SELECT coalesce(sum(size), 0) FROM {tbl} WHERE advice IN (?, ?)',
@@ -2248,15 +2685,28 @@ class App:
     def destroy(self):
         self.closing = True
         self.baseline_cancel.set()
+        stop_watch = getattr(self, '_stop_update_watch', None)
+        if stop_watch is not None:
+            stop_watch()
+            self._stop_update_watch = None
+        else:
+            self.update_watch_stop.set()
         if self.db is not None:
             self.db.close()
         self._close_preview_db(remove_file=True)
-        for database in (self.pending_database, self.pending_preview, self.session_scan):
+        for database in (
+            self.pending_database,
+            self.pending_preview,
+            self.session_scan,
+            *getattr(self, 'pending_databases', ()),
+            *getattr(self, 'session_scans', ()),
+        ):
             if database is not None:
                 remove_database(database)
         if not self._keep_scan_db_enabled():
             import mcp_helper
             mcp_helper.forget_scans(self.index_directory / 'mcp')
+            scanstore.remove_database(getattr(self, 'analysis_database', self.index_directory / 'analysis.sqlite'))
         self.models_db.close()
         self.root.destroy()
 
@@ -2612,10 +3062,10 @@ class App:
                     values.extend((prefix, prefix[:-1] + chr(ord(os.sep) + 1)))
             values.extend(source_values)
         elif mode == 'growth':
-            base = 'SELECT f.*, g.previous, g.delta, g.change FROM files f JOIN growth g ON f.id=g.id'
+            base = 'SELECT f.*, g.previous, g.delta, g.change FROM growth g CROSS JOIN files f ON f.id=g.id'
             columns = [('change', t('col.change'), 95), ('delta', t('col.delta'), 110), ('previous', t('col.previous'), 100), *columns]
         elif mode == 'plan':
-            base = 'SELECT f.*, p.rank, p.estimate, p.action, p.keep FROM files f JOIN plan p ON f.id=p.id'
+            base = 'SELECT f.*, p.rank, p.estimate, p.action, p.keep FROM plan p CROSS JOIN files f ON f.id=p.id'
             columns = [('rank', t('col.rank'), 70), ('action', t('col.plan_source'), 100), ('estimate', t('col.estimate_bytes'), 115), *columns]
         if self.file_folder is not None:
             if norm and mode in ('large', 'old', 'all'):
@@ -2901,7 +3351,7 @@ class App:
             connection = None
             stage = 'table'  # which part of the page is being worked on, should something fail
             try:
-                connection = engine.connect(uri)
+                connection = scanstore.open_view([db_path], readonly=True) if is_preview else self._open_workspace(readonly=True)
                 self.view_connection = connection
                 if type_rows is not None:
                     rows = type_rows[page * PAGE:(page + 1) * PAGE + 1]
@@ -4217,7 +4667,7 @@ class App:
                   'newer': t('export.col_newer'), 'keep': t('export.col_keep')}
 
         def task():
-            connection = engine.connect(disk_path)
+            connection = engine.connect(disk_path) if self.mode == 'models' else self._open_workspace(readonly=True)
             pending = None
             try:
                 with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8-sig', newline='', suffix='.tmp',
@@ -4257,7 +4707,7 @@ class App:
             return
 
         def task():
-            connection = engine.connect(self.database)
+            connection = self._open_workspace(readonly=True)
             fd, name = tempfile.mkstemp(suffix='.tmp', dir=Path(destination).parent)
             os.close(fd)
             try:
@@ -4281,11 +4731,11 @@ class App:
             with self.upgrade_lock:
                 try:
                     updated = engine.upgrade_game_classification(
-                        db_copy, cancel=lambda: self.closing or self.database != db_copy
+                        db_copy, cancel=lambda: self.closing or db_copy not in self._active_db_list()
                     )
                 except (OSError, sqlite3.Error):
                     return
-            if updated and not self.closing and self.database == db_copy:
+            if updated and not self.closing and db_copy in self._active_db_list():
                 self.events.put(('db_upgraded', db_copy))
 
         threading.Thread(target=work, daemon=True).start()
@@ -4293,7 +4743,7 @@ class App:
     def schedule_auto_baseline(self, db_path, scan_date):
         if not db_path or not scan_date:
             return
-        db_copy = Path(db_path)
+        db_copy = [Path(p) for p in db_path] if isinstance(db_path, (list, tuple)) else Path(db_path)
 
         def work():
             with self.baseline_lock:
@@ -4369,7 +4819,7 @@ class App:
         self.growth_selected_path = source if isinstance(source, engine.Snapshot) else Path(source)
 
         def task():
-            connection = engine.connect(self.database)
+            connection = self._open_workspace(readonly=False)
             try:
                 return engine.compare_baseline(connection, source, self.cancel)
             finally:
@@ -4397,7 +4847,7 @@ class App:
             return
 
         def task():
-            connection = engine.connect(self.database)
+            connection = self._open_workspace(readonly=False)
             try:
                 return engine.cleanup_plan(connection, volume, target, self.cancel, windows.on_disk, self.report)
             finally:
@@ -4685,11 +5135,13 @@ class App:
             return
         selected_ids = {row['id'] for row in rows}
         hwnd = int(self.root.wm_frame(), 0)
-        disk_path = self.database
+        active_dbs = self._active_db_list()
+        use_analysis = bool(getattr(self, '_use_analysis_db', False)) or len(active_dbs) > 1
+        analysis_db = getattr(self, 'analysis_database', self.index_directory / 'analysis.sqlite')
         cleanup_report = devpages.CleanupReport('files', [row['path'] for row in rows])
 
         def task():
-            connection = engine.connect(disk_path)
+            connection = self._open_workspace(readonly=False)
             policy = engine.Policy()
             survivors = {}
             removed = []
@@ -4711,7 +5163,7 @@ class App:
                         if match:
                             digest = match['digest']
                             if digest not in survivors:
-                                copies = connection.execute('SELECT f.* FROM files f JOIN duplicates d ON d.id=f.id WHERE d.digest=?', (digest,))
+                                copies = connection.execute('SELECT f.* FROM files f JOIN duplicates d ON d.id=f.id WHERE d.digest=?', (digest,)).fetchall()
                                 for copy in copies:
                                     if copy['id'] in selected_ids:
                                         continue
@@ -4739,41 +5191,63 @@ class App:
                     except engine.Cancelled:
                         errors.extend(t('dialog.stopped_suffix', path=entry['path']) for entry in rows[index:])
                         break
+                # Close the read/federated connection before opening RW connections to owning drive DBs.
+                connection.close()
+                connection = None
                 if removed:
+                    by_db = {}
+                    for row in removed:
+                        owner = scanstore.owner_database(row['id'], row['path'], active_dbs)
+                        if owner is not None:
+                            by_db.setdefault(owner, []).append(row)
+                    any_committed = False
                     try:
-                        Path(str(self.database) + '.seal').unlink(missing_ok=True)
-                    except OSError:
-                        pass
-                    with connection:
-                        if engine.is_normalized(connection):
-                            for row in removed:
-                                connection.execute('DELETE FROM files_raw WHERE id=?', (row['id'],))
-                                connection.execute('''
-                                    WITH RECURSIVE ancestors(id) AS (
-                                        SELECT id FROM folders_raw WHERE path=?
-                                        UNION ALL
-                                        SELECT f.parent_id FROM folders_raw f
-                                        JOIN ancestors a ON f.id=a.id WHERE f.parent_id IS NOT NULL
-                                    ) UPDATE folders_raw SET size=size-?, count=count-1
-                                      WHERE id IN (SELECT id FROM ancestors)
-                                ''', (row['folder'], row['size']))
-                        else:
-                            for row in removed:
-                                connection.execute('DELETE FROM files WHERE id=?', (row['id'],))
-                                connection.execute('''
-                                    WITH RECURSIVE ancestors(path) AS (
-                                        SELECT ? UNION ALL SELECT f.parent FROM folders f
-                                        JOIN ancestors a ON f.path=a.path WHERE f.parent IS NOT NULL
-                                    ) UPDATE folders SET size=size-?, count=count-1
-                                      WHERE path IN (SELECT path FROM ancestors)
-                                ''', (row['folder'], row['size']))
-                        connection.execute('DELETE FROM duplicates')
-                        connection.execute('DELETE FROM plan')
-                        connection.execute('DELETE FROM growth')
+                        for owner, owner_rows in by_db.items():
+                            for suffix in ('.seal', '.seal.tmp', '.summary.json'):
+                                try:
+                                    Path(str(owner) + suffix).unlink(missing_ok=True)
+                                except OSError:
+                                    pass
+                            wconn = engine.connect(str(owner))
+                            try:
+                                with wconn:
+                                    if engine.is_normalized(wconn):
+                                        for row in owner_rows:
+                                            wconn.execute('DELETE FROM files_raw WHERE id=?', (row['id'],))
+                                            wconn.execute('''
+                                                WITH RECURSIVE ancestors(id) AS (
+                                                    SELECT id FROM folders_raw WHERE path=?
+                                                    UNION ALL
+                                                    SELECT f.parent_id FROM folders_raw f
+                                                    JOIN ancestors a ON f.id=a.id WHERE f.parent_id IS NOT NULL
+                                                ) UPDATE folders_raw SET size=size-?, count=count-1
+                                                  WHERE id IN (SELECT id FROM ancestors)
+                                            ''', (row['folder'], row['size']))
+                                    else:
+                                        for row in owner_rows:
+                                            wconn.execute('DELETE FROM files WHERE id=?', (row['id'],))
+                                            wconn.execute('''
+                                                WITH RECURSIVE ancestors(path) AS (
+                                                    SELECT ? UNION ALL SELECT f.parent FROM folders f
+                                                    JOIN ancestors a ON f.path=a.path WHERE f.parent IS NOT NULL
+                                                ) UPDATE folders SET size=size-?, count=count-1
+                                                  WHERE path IN (SELECT path FROM ancestors)
+                                            ''', (row['folder'], row['size']))
+                                    if not use_analysis:
+                                        wconn.execute('DELETE FROM duplicates')
+                                        wconn.execute('DELETE FROM plan')
+                                        wconn.execute('DELETE FROM growth')
+                                any_committed = True
+                            finally:
+                                wconn.close()
+                    finally:
+                        if use_analysis and any_committed:
+                            scanstore.clear_analysis(analysis_db)
                 cleanup_report.finish_space()
                 return len(removed), sum(row['size'] for row in removed), errors, cleanup_report
             finally:
-                connection.close()
+                if connection is not None:
+                    connection.close()
                 if not cleanup_report.save():
                     errors.append(t('cleanup.report_save_error'))
 
@@ -4784,32 +5258,33 @@ class App:
 
 
 CONFLICT_LOG_LIMIT = 5 * 1024 * 1024
-DATABASE_SUFFIXES = ('', '.seal', '-wal', '-shm', '-journal', '.summary.json')
+DATABASE_SUFFIXES = scanstore.DATABASE_SUFFIXES
 LEFTOVER_AGE = 3600  # seconds; never touch a scan file another window may have just created
 
 
 def remove_database(path):
     """Remove a scan database and its side files. Returns False if any part is still in use."""
-    removed = True
-    for suffix in DATABASE_SUFFIXES:
-        try:
-            Path(str(path) + suffix).unlink(missing_ok=True)
-        except OSError:
-            removed = False  # still open; the next start will try again
-    return removed
+    return scanstore.remove_database(path)
 
 
 def sweep_leftover_scans(directory, keep=None, now=None):
     """Remove scan and preview files no window uses, left when the app was closed by force.
 
-    keep is the database last-scan.json points to. A file that another running window has
-    open cannot be deleted on Windows, so that window's scan is safe; recent files are also
-    skipped. Returns the bytes freed.
+    keep is either a single database filename (legacy), an iterable of kept filenames, or None.
+    A file that another running window has open cannot be deleted on Windows, so that window's
+    scan is safe; recent files are also skipped. Returns the bytes freed.
     """
     now = time.time() if now is None else now
+    if keep is None:
+        keep_set = set()
+    elif isinstance(keep, str):
+        keep_set = {keep}
+    else:
+        keep_set = set(keep)
     freed = 0
     bases = set()
-    for path in Path(directory).glob('*.sqlite*'):
+    directory = Path(directory)
+    for path in directory.glob('*.sqlite*'):
         name = path.name
         if not name.startswith(('scan-', 'preview-')):
             continue
@@ -4817,8 +5292,25 @@ def sweep_leftover_scans(directory, keep=None, now=None):
             if suffix and name.endswith(suffix):
                 name = name[:-len(suffix)]
                 break
-        if name.endswith('.sqlite') and name != keep:
-            bases.add(Path(directory) / name)
+        if name.endswith('.sqlite') and name not in keep_set:
+            bases.add(directory / name)
+    mcp_dir = directory / 'mcp'
+    if mcp_dir.is_dir():
+        mcp_keep = set()
+        try:
+            latest = json.loads((mcp_dir / 'latest-scan.json').read_text(encoding='utf-8'))
+            if isinstance(latest.get('database'), str):
+                mcp_keep.add(Path(latest['database']).name)
+        except (OSError, ValueError, TypeError, AttributeError):
+            pass
+        for path in mcp_dir.glob('scan-*.sqlite*'):
+            name = path.name
+            for suffix in sorted(DATABASE_SUFFIXES, key=len, reverse=True):
+                if suffix and name.endswith(suffix):
+                    name = name[:-len(suffix)]
+                    break
+            if name.endswith('.sqlite') and name not in mcp_keep:
+                bases.add(mcp_dir / name)
     for base in bases:
         parts = [Path(str(base) + suffix) for suffix in DATABASE_SUFFIXES]
         try:
@@ -4836,8 +5328,8 @@ def _scan_db_targets(directory):
     base = Path(directory)
     scan_targets = []
     if base.is_dir():
-        for pattern in ('scan-*.sqlite*', 'mft-*.sqlite*', 'preview-*.sqlite*', 'mft-conflicts.jsonl*',
-                        'mcp/scan-*.sqlite*'):
+        for pattern in ('scan-*.sqlite*', 'analysis.sqlite*', 'mft-*.sqlite*', 'preview-*.sqlite*',
+                        'mft-conflicts.jsonl*', 'mcp/scan-*.sqlite*', 'mcp/latest-scan.json'):
             scan_targets.extend(p for p in base.glob(pattern) if p.is_file())
         last_scan = base / 'last-scan.json'
         if last_scan.is_file():
@@ -4895,14 +5387,29 @@ def purge_scan_databases(directory):
 
 
 def read_scan_metadata(directory):
-    try:
-        meta = json.loads((directory / 'last-scan.json').read_text(encoding='utf-8'))
-        if (re.fullmatch(r'scan-[a-zA-Z0-9_-]+\.sqlite', meta['database'])
-                and all(type(meta[key]) is int for key in ('count', 'total', 'skipped', 'date'))):
-            return meta
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return None
+    registry = scanstore.read_registry(directory, keep_missing=True)
+    if registry is None:
+        return None
+    if registry['version'] == 1:
+        return registry['legacy']
+    entries = scanstore.active_entries(directory, registry)
+    if not entries:
+        return None
+    if len(entries) == 1:
+        root, entry, _ = entries[0]
+        return dict(entry, scope=entry.get('scope') or root, choice=registry.get('active_scope'))
+    return {
+        'database': entries[0][1]['database'],
+        'count': sum(e['count'] for _, e, _ in entries),
+        'total': sum(e['total'] for _, e, _ in entries),
+        'skipped': sum(e['skipped'] for _, e, _ in entries),
+        'date': max(e['date'] for _, e, _ in entries),
+        'partial': any(e.get('partial', False) for _, e, _ in entries),
+        'scope': ', '.join(r for r, _, _ in entries),
+        'choice': registry.get('active_scope'),
+        'elapsed': round(sum(e.get('elapsed', 0) for _, e, _ in entries), 1),
+        'fast': all(e.get('fast', False) for _, e, _ in entries),
+    }
 
 
 def write_scan_metadata(directory, meta):

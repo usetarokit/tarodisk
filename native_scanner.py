@@ -55,15 +55,18 @@ def build_config(
     conflict_trace=False,
     schema_version=6,
     policy=None,
+    id_slot=0,
 ):
     """Build the JSON configuration consumed by tarodisk-scanner.exe."""
     judge = policy or verdict.Judge()
     policy_cfg = judge.export_config()
     locale = i18n.active_locale()
+    id_slot = int(id_slot)
     config_hash = _hash_canonical({
         'rules_version': verdict.RULES_VERSION,
         'schema_version': schema_version,
         'locale': locale,
+        'id_slot': id_slot,
         'policy': policy_cfg,
     })
 
@@ -131,6 +134,7 @@ def build_config(
         'schema_version': int(schema_version),
         'locale': locale,
         'config_hash': config_hash,
+        'id_slot': id_slot,
         'trace': bool(trace),
         'conflict_trace': bool(conflict_trace),
         'policy': policy_cfg,

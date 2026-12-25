@@ -174,36 +174,87 @@ def fixed_drives():
 
 
 def newest_scan():
-    """(database path, summary, time in ns) of the newest finished scan, from these tools or from the app itself."""
-    found = []
-    for folder, name in ((mcp_helper.FOLDER, 'latest-scan.json'), (i18n.DATA_DIR, 'last-scan.json')):
-        try:
-            data = json.loads((folder / name).read_text(encoding='utf-8'))
-            database = folder / Path(data['database']).name
-            if not database.is_file() or data.get('partial'):
-                continue
+    """(database paths list, summary, time in ns) of the newest finished scan, from shared drive DBs or mcp/."""
+    import scanstore
+    candidates = []
+
+    # 1. Shared per-drive registry (or legacy v1 last-scan.json)
+    registry = scanstore.read_registry(i18n.DATA_DIR)
+    if registry is not None:
+        if registry['version'] == 2:
+            entries = scanstore.all_drive_entries(i18n.DATA_DIR, registry)
+            if entries:
+                paths = [path for _, _, path in entries]
+                stamps = [entry['date'] for _, entry, _ in entries]
+                newest_ns = max(stamps)
+                when = newest_ns / 1e9
+                roots = [root for root, _, _ in entries]
+                total_files = sum(entry['count'] for _, entry, _ in entries)
+                total_bytes = sum(entry['total'] for _, entry, _ in entries)
+                summary = {
+                    'scanned': roots,
+                    'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(when)),
+                    'age_hours': round((time.time() - when) / 3600, 1),
+                    'files': total_files,
+                    'bytes': total_bytes,
+                }
+                if len(entries) > 1:
+                    summary['per_drive'] = {
+                        root: {
+                            'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(entry['date'] / 1e9)),
+                            'age_hours': round((time.time() - entry['date'] / 1e9) / 3600, 1),
+                            'files': entry['count'],
+                            'bytes': entry['total'],
+                        }
+                        for root, entry, _ in entries
+                    }
+                candidates.append((when, newest_ns, paths, summary))
+        else:
+            leg = registry['legacy']
+            database = i18n.DATA_DIR / leg['database']
+            if database.is_file() and not leg.get('partial'):
+                when = leg['date'] / 1e9
+                candidates.append((when, leg['date'], [database], {
+                    'scanned': leg.get('scope', ''),
+                    'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(when)),
+                    'age_hours': round((time.time() - when) / 3600, 1),
+                    'files': leg.get('count'),
+                    'bytes': leg.get('total'),
+                }))
+
+    # 2. Standalone MCP scan (subfolder scans or keep_scan_db=False sessions)
+    try:
+        data = json.loads(mcp_helper.LATEST.read_text(encoding='utf-8'))
+        database = mcp_helper.FOLDER / Path(data['database']).name
+        if database.is_file() and not data.get('partial'):
             when = data['time'] if 'time' in data else data['date'] / 1e9
-            roots = data.get('roots') or data.get('scope', '')
             stamp = int(when * 1e9) if 'time' in data else data['date']
-            found.append((when, stamp, database, {
-                'scanned': roots, 'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(when)),
+            candidates.append((when, stamp, [database], {
+                'scanned': data.get('roots') or data.get('scope', ''),
+                'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(when)),
                 'age_hours': round((time.time() - when) / 3600, 1),
-                'files': data.get('files', data.get('count')), 'bytes': data.get('bytes', data.get('total'))}))
-        except (OSError, ValueError, KeyError, TypeError):
-            continue
-    if not found:
+                'files': data.get('files', data.get('count')),
+                'bytes': data.get('bytes', data.get('total')),
+            }))
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+
+    if not candidates:
         raise ToolError('There is no scan yet. Call scan first.')
-    _, stamp, database, summary = max(found, key=lambda entry: entry[0])
-    return database, summary, stamp
+    _, stamp, db_paths, summary = max(candidates, key=lambda entry: entry[0])
+    return db_paths, summary, stamp
 
 
 def open_scan(own_sql=False):
-    """The latest scan, read-only and without the user's private folders. own_sql: the AI writes the queries."""
-    database, summary, _ = newest_scan()
+    """The latest scan(s), read-only and without the user's private folders. own_sql: the AI writes the queries."""
+    import scanstore
+    db_paths, summary, _ = newest_scan()
     try:
-        connection = sqlite3.connect(database.resolve().as_uri() + '?mode=ro', uri=True)
-        connection.row_factory = sqlite3.Row
-        connection.execute('PRAGMA trusted_schema=OFF')
+        import engine
+        connection = scanstore.open_view(db_paths, readonly=True, timeout=10.0)
+        if not engine.is_normalized(connection):
+            connection.close()
+            raise sqlite3.Error('older scan format')
         connection.execute('SELECT 1 FROM files_raw LIMIT 1')
     except sqlite3.Error as error:
         raise ToolError(f'The saved scan cannot be read ({error}). Call scan again.') from error

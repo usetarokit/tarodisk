@@ -104,6 +104,15 @@ pub struct SealFile {
     pub bytes: u64,
 }
 
+pub const FILE_ID_STRIDE: i64 = 1_i64 << 30;
+pub const FOLDER_ID_STRIDE: i64 = 1_i64 << 26;
+pub const STRING_ID_STRIDE: i64 = 100_000;
+
+pub fn id_bases(slot: u32) -> (i64, i64, i64) {
+    let s = slot as i64;
+    (s * FILE_ID_STRIDE, s * FOLDER_ID_STRIDE, s * STRING_ID_STRIDE)
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CacheMetaBlob {
     pub version: u32,
@@ -111,6 +120,8 @@ pub struct CacheMetaBlob {
     pub rules_version: u32,
     pub locale: String,
     pub config_hash: String,
+    #[serde(default)]
+    pub id_slot: u32,
     pub root: String,
     pub exclusions: Vec<String>,
     pub scan_now_ns: i64,
@@ -173,6 +184,7 @@ pub fn write_preview_db(
     result: &ScanResult,
     schema_version: i32,
     now_ns: i64,
+    id_slot: u32,
 ) -> Result<PreviewStats, String> {
     let _ = fs::remove_file(preview_path);
     for sfx in ["-wal", "-shm", "-journal"] {
@@ -229,6 +241,19 @@ pub fn write_preview_db(
         }
     }
 
+    let (file_base, folder_base, string_base) = id_bases(id_slot);
+    if id_slot > 0 {
+        if result.pool.as_slice().len() as i64 > STRING_ID_STRIDE {
+            return Err("string id overflow for drive slot".to_string());
+        }
+        if result.folders.len() as i64 > FOLDER_ID_STRIDE {
+            return Err("folder id overflow for drive slot".to_string());
+        }
+        if preview_indices.len() as i64 >= FILE_ID_STRIDE || result.issues.len() as i64 >= FILE_ID_STRIDE {
+            return Err("file id overflow for drive slot".to_string());
+        }
+    }
+
     {
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
         {
@@ -237,7 +262,7 @@ pub fn write_preview_db(
                 .map_err(|e| e.to_string())?;
             for (i, s) in result.pool.as_slice().iter().enumerate() {
                 stmt_s
-                    .execute(params![i as i64, s])
+                    .execute(params![string_base + i as i64, s])
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -252,9 +277,9 @@ pub fn write_preview_db(
                         .as_deref()
                         .and_then(|p| path_to_idx.get(p).copied())
                         .filter(|&pid| needed[pid])
-                        .map(|pid| pid as i64);
+                        .map(|pid| folder_base + pid as i64);
                     stmt_d
-                        .execute(params![i as i64, &dir.path, parent_id, dir.size, dir.count])
+                        .execute(params![folder_base + i as i64, &dir.path, parent_id, dir.size, dir.count])
                         .map_err(|e| e.to_string())?;
                 }
             }
@@ -262,21 +287,22 @@ pub fn write_preview_db(
         {
             let mut stmt_f = tx
                 .prepare(
-                    "INSERT INTO files_raw(folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime) \
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+                    "INSERT INTO files_raw(id, folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
                 )
                 .map_err(|e| e.to_string())?;
-            for idx in preview_indices {
+            for (pos, idx) in preview_indices.into_iter().enumerate() {
                 let f = &result.files[idx];
                 stmt_f
                     .execute(params![
-                        f.folder_idx as i64,
+                        file_base + pos as i64 + 1,
+                        folder_base + f.folder_idx as i64,
                         &*f.name,
                         &*f.ext,
                         f.kind,
-                        f.what_id as i64,
+                        string_base + f.what_id as i64,
                         f.advice.as_str(),
-                        f.reason_id as i64,
+                        string_base + f.reason_id as i64,
                         f.size,
                         f.mtime,
                         f.ctime,
@@ -286,11 +312,11 @@ pub fn write_preview_db(
         }
         {
             let mut stmt_i = tx
-                .prepare("INSERT INTO issues(path, reason) VALUES (?1,?2)")
+                .prepare("INSERT INTO issues(id, path, reason) VALUES (?1,?2,?3)")
                 .map_err(|e| e.to_string())?;
-            for iss in &result.issues {
+            for (pos, iss) in result.issues.iter().enumerate() {
                 stmt_i
-                    .execute(params![&iss.path, &iss.reason])
+                    .execute(params![file_base + pos as i64 + 1, &iss.path, &iss.reason])
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -319,9 +345,22 @@ pub fn write_full_db(
     )
     .map_err(|e| e.to_string())?;
 
+    let (file_base, folder_base, string_base) = id_bases(config.id_slot);
+    if config.id_slot > 0 {
+        if result.pool.as_slice().len() as i64 > STRING_ID_STRIDE {
+            return Err("string id overflow for drive slot".to_string());
+        }
+        if result.folders.len() as i64 > FOLDER_ID_STRIDE {
+            return Err("folder id overflow for drive slot".to_string());
+        }
+        if result.files.len() as i64 >= FILE_ID_STRIDE || result.issues.len() as i64 >= FILE_ID_STRIDE {
+            return Err("file id overflow for drive slot".to_string());
+        }
+    }
+
     let mut path_to_idx: HashMap<&str, i64> = HashMap::with_capacity(result.folders.len());
     for (i, dir) in result.folders.iter().enumerate() {
-        path_to_idx.insert(dir.path.as_str(), i as i64);
+        path_to_idx.insert(dir.path.as_str(), folder_base + i as i64);
     }
 
     {
@@ -332,7 +371,7 @@ pub fn write_full_db(
                 .map_err(|e| e.to_string())?;
             for (i, s) in result.pool.as_slice().iter().enumerate() {
                 stmt_s
-                    .execute(params![i as i64, s])
+                    .execute(params![string_base + i as i64, s])
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -349,15 +388,15 @@ pub fn write_full_db(
                     .as_deref()
                     .and_then(|p| path_to_idx.get(p).copied());
                 stmt_d
-                    .execute(params![i as i64, &dir.path, parent_id, dir.size, dir.count])
+                    .execute(params![folder_base + i as i64, &dir.path, parent_id, dir.size, dir.count])
                     .map_err(|e| e.to_string())?;
             }
         }
         {
             let mut stmt = tx
                 .prepare(
-                    "INSERT INTO files_raw(folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime, block) \
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                    "INSERT INTO files_raw(id, folder_id, name, ext, kind, what_id, advice, reason_id, size, mtime, ctime, block) \
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12)",
                 )
                 .map_err(|e| e.to_string())?;
             for (i, f) in result.files.iter().enumerate() {
@@ -365,13 +404,14 @@ pub fn write_full_db(
                     return Err("cancelled".to_string());
                 }
                 stmt.execute(params![
-                    f.folder_idx as i64,
+                    file_base + i as i64 + 1,
+                    folder_base + f.folder_idx as i64,
                     &*f.name,
                     &*f.ext,
                     f.kind,
-                    f.what_id as i64,
+                    string_base + f.what_id as i64,
                     f.advice.as_str(),
-                    f.reason_id as i64,
+                    string_base + f.reason_id as i64,
                     f.size,
                     f.mtime,
                     f.ctime,
@@ -382,11 +422,11 @@ pub fn write_full_db(
         }
         {
             let mut stmt_i = tx
-                .prepare("INSERT INTO issues(path, reason, block) VALUES (?1,?2,?3)")
+                .prepare("INSERT INTO issues(id, path, reason, block) VALUES (?1,?2,?3,?4)")
                 .map_err(|e| e.to_string())?;
-            for iss in &result.issues {
+            for (i, iss) in result.issues.iter().enumerate() {
                 stmt_i
-                    .execute(params![&iss.path, &iss.reason, iss.block])
+                    .execute(params![file_base + i as i64 + 1, &iss.path, &iss.reason, iss.block])
                     .map_err(|e| e.to_string())?;
             }
         }
@@ -554,6 +594,7 @@ pub fn write_mft_cache_blobs(
         rules_version: config.rules_version,
         locale: config.locale.clone(),
         config_hash: config.config_hash.clone(),
+        id_slot: config.id_slot,
         root: config.roots[0].clone(),
         exclusions: sorted_exclusions.to_vec(),
         scan_now_ns: config.now_ns,
@@ -788,5 +829,119 @@ mod tests {
         assert!(!text.contains("\"path\""));
         let decoded: Vec<AgeBlobEntry> = serde_json::from_str(&text).unwrap();
         assert_eq!(decoded.len(), 1000);
+    }
+
+    #[test]
+    fn test_id_slot_offsets_full_preview_and_meta() {
+        use crate::classifier::AdviceCode;
+        use crate::model::{FileRow, FolderNode, IssueRow, StringPool};
+
+        let mut pool = StringPool::new();
+        let w = pool.intern_str("what");
+        let r = pool.intern_str("reason");
+        let result = ScanResult {
+            folders: vec![
+                FolderNode {
+                    path: "C:\\".to_string(),
+                    parent: None,
+                    size: 123,
+                    count: 1,
+                    depth: 0,
+                    is_downloads: false,
+                },
+                FolderNode {
+                    path: "C:\\Sub".to_string(),
+                    parent: Some("C:\\".to_string()),
+                    size: 123,
+                    count: 1,
+                    depth: 1,
+                    is_downloads: false,
+                },
+            ],
+            files: vec![FileRow {
+                folder_idx: 1,
+                name: "a.bin".into(),
+                ext: ".bin".into(),
+                kind: "other",
+                advice: AdviceCode::Amber,
+                what_id: w,
+                reason_id: r,
+                size: 123,
+                mtime: 100,
+                ctime: 100,
+                block: 0,
+            }],
+            issues: vec![IssueRow {
+                path: "C:\\Bad".to_string(),
+                reason: "err".to_string(),
+                block: 0,
+            }],
+            pool,
+            total_files: 1,
+            total_bytes: 123,
+            total_skipped: 1,
+            mft_cache: Some(MftCacheData {
+                volume_serial: 7,
+                sector_size: 512,
+                record_size: 1024,
+                mft_start_lcn: 10,
+                mft_length: 1024,
+                block_digests: vec![],
+                mft_read_end_ns: 0,
+                dir_entries: vec![],
+                split_refs: vec![],
+                conflict_blocks: vec![],
+                age_sensitive: vec![],
+                skipped_by_block: vec![],
+            }),
+        };
+
+        let slot = 3u32; // C:
+        let (fb, db_base, sb) = id_bases(slot);
+        let dir = std::env::temp_dir().join("tarodisk_rust_id_slot_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let full_path = dir.join("full.sqlite");
+        let prev_path = dir.join("preview.sqlite");
+        let config = ScanConfig {
+            roots: vec!["C:\\".to_string()],
+            schema_version: 6,
+            id_slot: slot,
+            ..Default::default()
+        };
+        let cancel = AtomicBool::new(false);
+        let emitter = Emitter::new();
+
+        write_full_db(full_path.to_str().unwrap(), &result, &config, &[], &cancel, &emitter).unwrap();
+        let conn = Connection::open(&full_path).unwrap();
+        let (fid, folder_id, what_id, reason_id): (i64, i64, i64, i64) = conn
+            .query_row("SELECT id, folder_id, what_id, reason_id FROM files_raw", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap();
+        assert_eq!(fid, fb + 1);
+        assert_eq!(folder_id, db_base + 1);
+        assert_eq!(what_id, sb);
+        assert_eq!(reason_id, sb + 1);
+        let issue_id: i64 = conn.query_row("SELECT id FROM issues", [], |row| row.get(0)).unwrap();
+        assert_eq!(issue_id, fb + 1);
+        let parent_id: Option<i64> = conn
+            .query_row("SELECT parent_id FROM folders_raw WHERE id = ?1", params![db_base + 1], |row| row.get(0))
+            .unwrap();
+        assert_eq!(parent_id, Some(db_base));
+        let meta_raw = read_verified_blob(&conn, "meta").unwrap();
+        let meta: CacheMetaBlob = serde_json::from_slice(&meta_raw).unwrap();
+        assert_eq!(meta.id_slot, slot);
+        drop(conn);
+
+        write_preview_db(prev_path.to_str().unwrap(), &result, config.schema_version, config.now_ns, slot).unwrap();
+        let pconn = Connection::open(&prev_path).unwrap();
+        let pfid: i64 = pconn.query_row("SELECT id FROM files_raw", [], |row| row.get(0)).unwrap();
+        let piss: i64 = pconn.query_row("SELECT id FROM issues", [], |row| row.get(0)).unwrap();
+        assert_eq!(pfid, fb + 1);
+        assert_eq!(piss, fb + 1);
+        drop(pconn);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

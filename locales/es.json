@@ -271,6 +271,8 @@
   "status.cancelled": "Operación detenida.",
   "status.aborted": "Operación cancelada. Revisa el mensaje de error.",
   "status.restored_scan": "Mostrando escaneo del {when}{state} · {scope} · Haz clic en Iniciar escaneo para actualizar.",
+  "status.scan_waiting_other": "Otro escaneo de TaroDisk o IA está en curso ({root}). Esperando para reutilizar el resultado…",
+  "status.reloaded_external_scan": "Se cargaron resultados de escaneo más recientes ({when} · {scope}).",
   "status.partial_tag": " (parcial)",
   "status.detecting_comfy": "Detectando ComfyUI local, Stability Matrix y carpetas de modelos compartidas…",
   "status.comfy_not_found": "No se detectó ComfyUI automáticamente. Haz clic en Carpetas y auditoría para añadir carpetas de modelos y flujos.",

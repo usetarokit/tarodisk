@@ -271,6 +271,8 @@
   "status.cancelled": "Operation stopped.",
   "status.aborted": "Operation aborted. Check the error message.",
   "status.restored_scan": "Showing scan from {when}{state} · {scope} · Click Start Scan to refresh.",
+  "status.scan_waiting_other": "Another TaroDisk or AI scan is running ({root}). Waiting to reuse its result…",
+  "status.reloaded_external_scan": "Loaded newer scan results ({when} · {scope}).",
   "status.partial_tag": " (partial)",
   "status.detecting_comfy": "Detecting local ComfyUI, Stability Matrix, and shared model folders…",
   "status.comfy_not_found": "ComfyUI not found automatically. Click Folders & Audit to add model and workflow folders.",

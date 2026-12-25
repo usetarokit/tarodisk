@@ -76,6 +76,49 @@ def load(database):
     return None
 
 
+def merge(row_lists):
+    """Combine multiple per-drive summary row lists into one aggregated list."""
+    totals = {}
+    for rows in row_lists:
+        if not rows:
+            continue
+        for day, kind, advice, size, count in rows:
+            key = (day, kind, advice)
+            s, c = totals.get(key, (0, 0))
+            totals[key] = (s + size, c + count)
+    return [(day, kind, advice, size, count) for (day, kind, advice), (size, count) in totals.items()]
+
+
+def load_many(databases):
+    """Return merged rows only when every database has an up-to-date sidecar, else None."""
+    paths = [Path(db) for db in databases if db]
+    if not paths:
+        return None
+    loaded = []
+    for path in paths:
+        rows = load(path)
+        if rows is None:
+            return None
+        loaded.append(rows)
+    return merge(loaded)
+
+
+def build_many(databases):
+    """Load cached sidecars where valid, build only missing/stale drives, and return merged rows."""
+    paths = [Path(db) for db in databases if db]
+    if not paths:
+        return None
+    results = []
+    for path in paths:
+        rows = load(path)
+        if rows is None:
+            rows = build(path)
+        if rows is None:
+            return None
+        results.append(rows)
+    return merge(results)
+
+
 def age_cutoffs(now=None, days=(30, 90, 365)):
     """The File age band limits in ns, newest first. Each is the last nanosecond of a day, so a
     file list filtered with `mtime > cutoff` holds exactly the files this summary counts per day."""

@@ -14,6 +14,8 @@ pub struct ScanConfig {
     pub schema_version: i32,
     pub locale: String,
     pub config_hash: String,
+    #[serde(default)]
+    pub id_slot: u32,
     pub trace: bool,
     pub conflict_trace: bool,
     pub policy: PolicyConfig,

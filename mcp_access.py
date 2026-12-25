@@ -105,13 +105,19 @@ def shield(connection, folders):
     """Hide private folders from every query on this connection. Returns an authorizer for the AI's own SQL.
 
     Temporary views with the names of the real tables come first when a query names a table. SQL could still
-    say main.files_raw, so the authorizer allows the real tables only from inside the views. Those have random
-    names, because SQLite reports a common table expression by its name in the same way as a view.
+    say main.files_raw or d0.files_raw (on federated multi-drive connections), so the authorizer allows the
+    real tables only from inside the views. Those have random names, because SQLite reports a common table
+    expression by its name in the same way as a view.
     """
     if not folders:
         return lambda action, *_: sqlite3.SQLITE_OK if action in _READS else sqlite3.SQLITE_DENY
     import secrets
     mark = secrets.token_hex(16)
+    attached = [row[1] for row in connection.execute('PRAGMA database_list').fetchall()
+                if row[1] not in ('main', 'temp')]
+    sources = attached if attached else ['main']
+    source_set = set(sources)
+
     connection.execute(f'CREATE TEMP TABLE hidden_{mark} (id INTEGER PRIMARY KEY)')
     wanted = {cleaners.normal(folder) for folder in folders}
     for path in {os.path.normpath(folder) for folder in folders}:
@@ -128,9 +134,17 @@ def shield(connection, folders):
             UNION SELECT f.id FROM folders_raw f JOIN inside ON f.parent_id = inside.id)
         SELECT id FROM inside''')
     connection.commit()
+
+    # Replace any federated temp views so they cannot bypass the hidden-folder filter.
+    for old_view in ('files', 'folders', 'issues', 'files_raw', 'folders_raw'):
+        connection.execute(f'DROP VIEW IF EXISTS temp.{old_view}')
+
     for table, column in (('files_raw', 'folder_id'), ('folders_raw', 'id')):
-        connection.execute(f'CREATE TEMP VIEW {table}_{mark} AS SELECT * FROM main.{table} '
-                           f'WHERE {column} NOT IN (SELECT id FROM temp.hidden_{mark})')
+        union = ' UNION ALL '.join(
+            f'SELECT * FROM {src}.{table} WHERE {column} NOT IN (SELECT id FROM temp.hidden_{mark})'
+            for src in sources
+        )
+        connection.execute(f'CREATE TEMP VIEW {table}_{mark} AS {union}')
         connection.execute(f'CREATE TEMP VIEW {table} AS SELECT * FROM temp.{table}_{mark}')
     inner = {f'{table}_{mark}' for table in _FILTERED}
 
@@ -138,7 +152,11 @@ def shield(connection, folders):
         if action not in _READS:
             return sqlite3.SQLITE_DENY
         if action == sqlite3.SQLITE_READ and source not in inner:
-            if (database == 'main' and first not in ('strings', 'duplicates', 'growth')) or 'schema' in first or 'master' in first:
+            if 'schema' in first or 'master' in first:
+                return sqlite3.SQLITE_DENY
+            if database in source_set and first not in ('strings', 'duplicates', 'growth'):
+                return sqlite3.SQLITE_DENY
+            if database == 'main' and first not in ('strings', 'duplicates', 'growth'):
                 return sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_OK
     return allow
