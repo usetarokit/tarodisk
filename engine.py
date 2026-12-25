@@ -918,7 +918,9 @@ def _iter_candidate_chunks(candidates, chunk_limit=64):
         yield first_path, batch
 
 
-def compare(connection, minimum, cancel, progress):
+def compare(connection, minimum, cancel, progress, *, read_first=False):
+    """Find identical files. read_first reads the whole candidate list before hashing, so a scan shared with
+    another process is not locked for the minutes the hashing takes."""
     skipped = []
     checked = groups = reclaim = 0
     next_update = 0
@@ -939,6 +941,8 @@ def compare(connection, minimum, cancel, progress):
                 SELECT size FROM files WHERE size >= ? GROUP BY size HAVING count(*) > 1
             ) ORDER BY size DESC, id
         ''', (max(1, minimum),))
+    if read_first:
+        candidates = candidates.fetchall()
 
     def update(path):
         nonlocal next_update

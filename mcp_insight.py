@@ -206,7 +206,7 @@ def day_time(ns):
 def duplicates(connection, min_bytes, folder, limit, cancel):
     import engine
     _temporary(connection)
-    checked, _, _, skipped, _ = engine.compare(connection, min_bytes, cancel, lambda *_: None)
+    checked, _, _, skipped, _ = engine.compare(connection, min_bytes, cancel, lambda *_: None, read_first=True)
     groups = defaultdict(list)
     for row in connection.execute(
             'SELECT u.digest, u.reclaim, u.links, d.path AS folder, r.name, r.size, r.mtime, r.advice FROM duplicates u '

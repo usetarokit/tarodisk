@@ -301,7 +301,7 @@ class Dashboard(Page):
         app = self.app
         if app.db is None or not app.scan_date:
             return None
-        return {'time': app.scan_date / 1e9, 'count': app.count, 'total': app.total, 'partial': app.partial}
+        return {'time': (getattr(app, 'scan_oldest', None) or app.scan_date) / 1e9, 'count': app.count, 'total': app.total, 'partial': app.partial}
 
     def drives(self):
         return dashboard_data.drive_summary([path for path, fixed in self.app.drive_list if fixed], shutil.disk_usage)

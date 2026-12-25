@@ -188,13 +188,14 @@ def newest_scan():
                 stamps = [entry['date'] for _, entry, _ in entries]
                 newest_ns = max(stamps)
                 when = newest_ns / 1e9
+                oldest = min(stamps) / 1e9  # an answer about all drives is only as fresh as the oldest one
                 roots = [root for root, _, _ in entries]
                 total_files = sum(entry['count'] for _, entry, _ in entries)
                 total_bytes = sum(entry['total'] for _, entry, _ in entries)
                 summary = {
                     'scanned': roots,
-                    'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(when)),
-                    'age_hours': round((time.time() - when) / 3600, 1),
+                    'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(oldest)),
+                    'age_hours': round((time.time() - oldest) / 3600, 1),
                     'files': total_files,
                     'bytes': total_bytes,
                 }
@@ -209,6 +210,16 @@ def newest_scan():
                         for root, entry, _ in entries
                     }
                 candidates.append((when, newest_ns, paths, summary))
+            custom = registry.get('custom')
+            if custom and not custom.get('partial') and (i18n.DATA_DIR / custom['database']).is_file():
+                when = custom['date'] / 1e9
+                candidates.append((when, custom['date'], [i18n.DATA_DIR / custom['database']], {
+                    'scanned': custom.get('folder') or custom.get('scope', ''),
+                    'made_at': time.strftime('%Y-%m-%d %H:%M', time.localtime(when)),
+                    'age_hours': round((time.time() - when) / 3600, 1),
+                    'files': custom['count'],
+                    'bytes': custom['total'],
+                }))
         else:
             leg = registry['legacy']
             database = i18n.DATA_DIR / leg['database']
@@ -245,8 +256,10 @@ def newest_scan():
     return db_paths, summary, stamp
 
 
-def open_scan(own_sql=False):
-    """The latest scan(s), read-only and without the user's private folders. own_sql: the AI writes the queries."""
+def open_scan(own_sql=False, about=None):
+    """The latest scan(s), read-only and without the user's private folders, and their age in hours.
+
+    own_sql: the AI writes the queries. about: the path in question, for the age of its own drive."""
     import scanstore
     db_paths, summary, _ = newest_scan()
     try:
@@ -261,7 +274,8 @@ def open_scan(own_sql=False):
     allow = mcp_access.shield(connection, mcp_access.private_folders())
     if own_sql:
         connection.set_authorizer(allow)
-    return connection, summary['age_hours']
+    drive = summary.get('per_drive', {}).get(scanstore.canon_root(about[:3])) if about else None
+    return connection, (drive or summary)['age_hours']
 
 
 def full(path):
@@ -356,7 +370,7 @@ def inspect(path, limit=20):
     if reason := kept_reason(path):
         result['user_keeps'] = reason
     try:
-        connection, age = open_scan()
+        connection, age = open_scan(about=path)
     except ToolError as error:
         return {**result, 'sizes': str(error)}
     try:
@@ -391,7 +405,8 @@ def find_files(folder=None, name_contains=None, extensions=None, kind=None, verd
                not_modified_for_days=None, limit=50):
     where, values = ['f.size >= ?'], [int(float(min_mb) * 1024 * 1024)]
     if folder:
-        prefix = full(folder).rstrip('\\') + '\\'
+        folder = full(folder)
+        prefix = folder.rstrip('\\') + '\\'
         where.append("lower(substr(d.path || '\\', 1, ?)) = lower(?)")
         values += [len(prefix), prefix]
     if name_contains:
@@ -409,7 +424,7 @@ def find_files(folder=None, name_contains=None, extensions=None, kind=None, verd
         where.append('f.mtime < ?')
         values.append(time.time_ns() - int(float(not_modified_for_days) * DAY_NS))
     source = 'FROM files_raw f JOIN folders_raw d ON d.id = f.folder_id WHERE ' + ' AND '.join(where)
-    connection, age = open_scan()
+    connection, age = open_scan(about=folder)
     try:
         files, size = connection.execute(f'SELECT count(*), coalesce(sum(f.size), 0) {source}', values).fetchone()
         rows = connection.execute(
@@ -625,7 +640,7 @@ def find_duplicates(paths=None, folder=None, min_mb=50, limit=30):
     if paths:
         return compare_files(paths)
     folder = full(folder) if folder else None
-    connection, age = open_scan()
+    connection, age = open_scan(about=folder)
     try:
         return {'scan_age_hours': age, **mcp_insight.duplicates(
             connection, int(max(1, float(min_mb)) * 1024 * 1024), folder, max(1, min(int(limit), 200)), CANCEL)}

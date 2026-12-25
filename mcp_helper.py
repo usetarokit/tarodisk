@@ -145,8 +145,11 @@ def _scan_shared_drives(roots, fast, cancel, progress):
     methods = {}
     joined = []
     auto_baseline = i18n.read_settings().get('auto_baseline', True) is not False
+    every_drive = {root for root, fixed in windows.drives() if fixed} <= set(roots)
+    for old_path in scanstore.migrate_legacy(data_dir, replacing=roots[0] if len(roots) == 1 else None, cancel=cancel):
+        scanstore.remove_database(old_path)
 
-    for root in roots:
+    for root in dict.fromkeys(roots):
         wait_started_ns = time.time_ns()
         with scanstore.acquire_drive_lock(data_dir, root, cancel=cancel, wait=True) as lock:
             if not lock.acquired or cancel.is_set():
@@ -167,9 +170,13 @@ def _scan_shared_drives(roots, fast, cancel, progress):
                 prev_db = None
             database = data_dir / scanstore.make_db_name(root)
             one_started = time.monotonic()
-            files, size, skipped, info = engine.scan_to_file(
-                database, [root], cancel, progress, [data_dir], fast=fast,
-                cache_dir=data_dir, previous_db=prev_db, id_slot=scanstore.drive_slot(root))
+            try:
+                files, size, skipped, info = engine.scan_to_file(
+                    database, [root], cancel, progress, [data_dir], fast=fast,
+                    cache_dir=data_dir, previous_db=prev_db, id_slot=scanstore.drive_slot(root))
+            except BaseException:
+                scanstore.remove_database(database)
+                raise
             if cancel.is_set():
                 scanstore.remove_database(database)
                 return {'status': 'cancelled'}
@@ -190,8 +197,13 @@ def _scan_shared_drives(roots, fast, cancel, progress):
                 'method': method,
                 'source': 'mcp',
             }
-            _, retired = scanstore.publish_drives(data_dir, {root: entry}, source='mcp')
-            scanstore.clear_analysis(scanstore.analysis_db_path(data_dir))
+            try:
+                # analysis.sqlite is left alone: it belongs to the scans a window shows, and is emptied
+                # by that window once it opens the new ones.
+                _, retired = scanstore.publish_drives(data_dir, {root: entry}, source='mcp', prune_absent=every_drive)
+            except BaseException:
+                scanstore.discard_database(data_dir, database)
+                raise
             for old_path in retired:
                 scanstore.remove_database(old_path)
             scanstore.notify_updated(data_dir)
@@ -220,6 +232,8 @@ def _scan_shared_drives(roots, fast, cancel, progress):
         latest_time = 0
     if latest_time <= started:
         forget_scans(FOLDER)
+    with suppress(OSError):
+        scanstore.sweep_unreferenced(data_dir)  # old scans that were being read when they were replaced
     summary = {
         'status': 'done',
         'roots': list(roots),

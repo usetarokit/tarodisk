@@ -755,7 +755,7 @@ class App:
         self.count = self.total = self.skipped = 0
         self.dupe_summary = None
         self.dupe_issues = []
-        self.scan_date = None
+        self.scan_date = self.scan_oldest = None
         self.partial = False
         self.baseline_info = self.plan_info = None
         self.baseline_lock = threading.Lock()
@@ -1141,7 +1141,7 @@ class App:
         if self.db is None:
             self.status.set(t('status.initial'))
         elif self.scan_date:
-            when = datetime.fromtimestamp(self.scan_date / 1e9).strftime('%Y-%m-%d %H:%M')
+            when = datetime.fromtimestamp((self.scan_oldest or self.scan_date) / 1e9).strftime('%Y-%m-%d %H:%M')
             state = t('status.partial_tag') if self.partial else ''
             self.status.set(t('status.restored_scan', when=when, state=state, scope=getattr(self, 'scan_scope', '')))
         self.update_cards()
@@ -1256,6 +1256,7 @@ class App:
         self.pending_databases = []
         self.session_scans = []
         self._use_analysis_db = False
+        self._set_analysis_database()
         self.last_loaded_updated_ns = 0
         self.pending_external_reload = False
         self.summary_rows = None
@@ -1266,7 +1267,7 @@ class App:
             finally:
                 self.baseline_cancel.clear()
         self.count = self.total = self.skipped = 0
-        self.scan_date = None
+        self.scan_date = self.scan_oldest = None
         self.partial = False
         self.scan_scope = ''
         self.dupe_summary, self.dupe_issues = None, []
@@ -1518,6 +1519,18 @@ class App:
         analysis_db = getattr(self, 'analysis_database', None) if use_analysis else None
         return scanstore.open_view(paths, analysis_db=analysis_db, readonly=readonly)
 
+    def _set_analysis_database(self, path=None):
+        """Use path for duplicates, growth and plan; default the shared file. One made for this session goes."""
+        shared = scanstore.analysis_db_path(self.index_directory)
+        old = getattr(self, 'analysis_database', None)
+        self.analysis_database = path or shared
+        if old is not None and old not in (shared, self.analysis_database):
+            remove_database(old)
+
+    def _discard(self, path):
+        """Remove a scan the user did not keep; one already saved in last-scan.json stays."""
+        return scanstore.discard_database(self.index_directory, path)
+
     @property
     def result_db(self):
         return self.preview_db if self.job == 'scan' else self.db
@@ -1650,6 +1663,9 @@ class App:
                 all_elapsed = 0.0
                 retired_all = []
                 last_reg = None
+                if keep_db:
+                    retired_all.extend(scanstore.migrate_legacy(
+                        self.index_directory, replacing=roots[0] if len(roots) == 1 else None, cancel=self.cancel))
                 for root in roots:
                     if self.cancel.is_set():
                         break
@@ -1737,9 +1753,9 @@ class App:
                                 last_reg, retired = scanstore.publish_drives(
                                     self.index_directory, {root: entry},
                                     active_scope=active_scope, active_roots=roots, source='ui',
+                                    prune_absent=choice == 'all',
                                 )
                                 retired_all.extend(retired)
-                                scanstore.clear_analysis(self.analysis_database)
                                 scanstore.notify_updated(self.index_directory)
 
                 stopped = self.cancel.is_set()
@@ -1764,6 +1780,10 @@ class App:
                                 active_scope=active_scope, active_roots=roots, source='ui',
                             )
                         extra['registry'] = reg
+                if not stopped:  # a PC with very many drives needs a combined copy; not on the window's thread
+                    scanstore.merge_overflow(
+                        [path for _, _, path in scanstore.active_entries(self.index_directory, extra['registry'])]
+                        if extra['registry'] else created_dbs)
                 return done_count, done_total, done_skipped, stopped, ', '.join(roots), methods, extra
         else:
             dest = self.index_directory / scanstore.make_db_name(roots[0])
@@ -1778,6 +1798,9 @@ class App:
                 prev_db = self.session_scan
 
             def task():
+                if keep_db:
+                    for old_path in scanstore.migrate_legacy(self.index_directory, cancel=self.cancel):
+                        remove_database(old_path)
                 count, total, skipped, scan_info = engine.scan_to_file(
                     dest, roots, self.cancel, self.report, (self.index_directory,),
                     fast=fast, stage=stage, conflict_trace=log_conflict, phase=phase,
@@ -1892,6 +1915,14 @@ class App:
                 active_tuple = tuple(self._active_db_list())
                 if (database == self.database or database == active_tuple) and token == getattr(self, 'summary_token', token):
                     self.summary_rows = rows
+                continue
+            if event == 'files_forgotten':
+                self.refresh_summary()
+                self.page_count = (None, None)
+                if not self.job:
+                    self.update_cards()
+                    if self.active_page not in PAGE_KEYS:
+                        self.refresh(preserve_scroll=True)
                 continue
             if event == 'external_scan_updated':
                 self.check_external_scan()
@@ -2032,15 +2063,15 @@ class App:
                     extra = value[6] if len(value) > 6 else None
                     if extra and extra.get('drive_scan'):
                         if self.ask_keep_partial(self.pending_database, value):
-                            self.pending_database = None
-                            self.pending_databases = []
+                            self.pending_database = None  # the question owns the files now
+                            self.pending_databases = pending_multi = []
                         else:
                             self._finish_drive_scan(value, extra)
                             self.pending_database = None
                             self.pending_databases = []
                     elif self.ask_keep_partial(self.pending_database, value):
                         self.pending_database = None  # the question owns the file now
-                        self.pending_databases = []
+                        self.pending_databases = pending_multi = []
                     else:
                         self.finish_scan(self.pending_database, value)
                     if self.database == self.pending_database:
@@ -2050,11 +2081,9 @@ class App:
             finally:
                 active_set = set(self._active_db_list())
                 session_set = set(getattr(self, 'session_scans', ()))
-                referenced = scanstore.referenced_databases(self.index_directory)
                 for leftover in [*pending_multi, self.pending_database]:
-                    if (leftover is not None and leftover not in active_set
-                            and leftover not in session_set and leftover.name not in referenced):
-                        remove_database(leftover)
+                    if leftover is not None and leftover not in active_set and leftover not in session_set:
+                        self._discard(leftover)
                 self.pending_database = None
                 self.pending_databases = []
         elif job == 'compare' and event == 'done':
@@ -2128,7 +2157,7 @@ class App:
             answered['done'] = True
             if self.job or self.closing:
                 for path in created:
-                    remove_database(path)
+                    self._discard(path)
                 return
             try:
                 if extra and extra.get('drive_scan'):
@@ -2140,7 +2169,7 @@ class App:
             active_set = set(self._active_db_list())
             for path in created:
                 if path not in active_set:
-                    remove_database(path)
+                    self._discard(path)
             self.update_cards()
             self.update_next_bar()
             self.refresh()
@@ -2149,7 +2178,7 @@ class App:
         def drop():
             if not answered['done']:
                 for path in created:
-                    remove_database(path)
+                    self._discard(path)
 
         devpages.web_dialogs.question(t('status.scan_partial_title'), t('status.scan_partial_prompt'),
                                       t('web.view_partial'), keep, on_no=drop)
@@ -2175,24 +2204,27 @@ class App:
             db_paths = [path for _, _, path in entries]
             drive_dbs = {root: path for root, _, path in entries if scanstore.is_drive_root(root)}
             captured = max((entry['date'] for _, entry, _ in entries), default=time.time_ns())
+            oldest = min((entry['date'] for _, entry, _ in entries), default=captured)
             count = sum(entry['count'] for _, entry, _ in entries)
             total = sum(entry['total'] for _, entry, _ in entries)
             skipped = sum(entry['skipped'] for _, entry, _ in entries)
             retired = list(extra.get('retired') or ())
-            use_analysis = True
+            analysis = scanstore.analysis_db_path(self.index_directory)
         else:
             db_paths = [Path(p) for p in created_dbs if Path(p).is_file()]
             drive_dbs = {}
-            captured = time.time_ns()
+            captured = oldest = time.time_ns()
             retired = []
-            use_analysis = False  # session-only / partial scans stay in :memory:, never writing analysis.sqlite
+            # Session-only and partial scans never touch the saved analysis.sqlite. The name makes a file that
+            # a crash leaves behind go with the other scan leftovers.
+            analysis = self.index_directory / f'scan-analysis-{os.urandom(6).hex()}.sqlite'
 
         if not db_paths:
             self.status.set(t('status.scan_kept') if self.db is not None else t('status.cancelled'))
             return
 
         # Open the new workspace BEFORE closing self.db or mutating instance state.
-        connection = self._open_workspace(db_paths, readonly=False, use_analysis=use_analysis)
+        connection = scanstore.open_view(db_paths, analysis_db=analysis)
         old_active = list(self._active_db_list())
         old_sessions = list(getattr(self, 'session_scans', ()))
         if self.db is not None:
@@ -2201,13 +2233,14 @@ class App:
             except sqlite3.Error:
                 pass
         if self.session_scan is not None and self.session_scan not in db_paths:
-            remove_database(self.session_scan)
+            self._discard(self.session_scan)
             self.session_scan = None
         for old_sess in old_sessions:
             if old_sess not in db_paths:
-                remove_database(old_sess)
+                self._discard(old_sess)
 
-        self._use_analysis_db = use_analysis
+        self._use_analysis_db = True
+        self._set_analysis_database(analysis)
         self.db = connection
         self.active_databases = db_paths
         self.drive_databases = drive_dbs
@@ -2226,7 +2259,8 @@ class App:
         self.dupe_summary, self.dupe_issues = None, []
         self.baseline_info = self.plan_info = None
         self.growth_selected_path = None
-        self.scan_date, self.partial, self.scan_scope = captured, stopped, scope
+        self.scan_date, self.scan_oldest = captured, oldest
+        self.partial, self.scan_scope = stopped, scope
         label = t('status.scan_stopped') if stopped else t('status.scan_done')
         self.next_steps_wanted = not stopped
         modes = ' ｜ '.join(f'{root} {method}' for root, method in methods.items()) or scope
@@ -2277,8 +2311,11 @@ class App:
                 if choice == 'custom':
                     reg, retired = scanstore.publish_custom(self.index_directory, meta, source='ui')
                     self.last_loaded_updated_ns = reg['updated_ns']
-                    scanstore.clear_analysis(getattr(self, 'analysis_database', self.index_directory / 'analysis.sqlite'))
                     scanstore.notify_updated(self.index_directory)
+                    # Keep duplicates where a restart looks for them.
+                    connection.close()
+                    shared = scanstore.analysis_db_path(self.index_directory)
+                    connection = scanstore.open_view([database], analysis_db=shared)
                 else:
                     write_scan_metadata(self.index_directory, meta)
         except (OSError, sqlite3.Error):
@@ -2288,10 +2325,10 @@ class App:
         if self.db is not None:
             self.db.close()
         if self.session_scan is not None and self.session_scan != database:
-            remove_database(self.session_scan)
+            self._discard(self.session_scan)
         for old_sess in list(getattr(self, 'session_scans', ())):
             if old_sess != database:
-                remove_database(old_sess)
+                self._discard(old_sess)
         self.database, self.db = database, connection
         if hasattr(self, 'active_databases'):
             self.active_databases = [database]
@@ -2299,14 +2336,16 @@ class App:
             self.drive_databases = {}
         if hasattr(self, 'session_scans'):
             self.session_scans = []
-        self._use_analysis_db = False
+        self._use_analysis_db = persist and choice == 'custom'
+        self._set_analysis_database()
         self.start_summary(database)
         self.session_scan = database if not persist else None
         self.count, self.total, self.skipped = count, total, skipped
         self.dupe_summary, self.dupe_issues = None, []
         self.baseline_info = self.plan_info = None
         self.growth_selected_path = None
-        self.scan_date, self.partial, self.scan_scope = captured, stopped, scope
+        self.scan_date = self.scan_oldest = captured
+        self.partial, self.scan_scope = stopped, scope
         label = t('status.scan_stopped') if stopped else t('status.scan_done')
         self.next_steps_wanted = not stopped
         modes = ' ｜ '.join(f'{root} {method}' for root, method in methods.items()) or scope
@@ -2404,8 +2443,9 @@ class App:
         old_paths = list(self._active_db_list())
         prev_use_analysis = getattr(self, '_use_analysis_db', False)
         self._use_analysis_db = use_analysis
+        shared = scanstore.analysis_db_path(self.index_directory)
         try:
-            connection = self._open_workspace(db_paths, readonly=False)
+            connection = scanstore.open_view(db_paths, analysis_db=shared if use_analysis else None)
         except (OSError, ValueError, sqlite3.Error):
             self._use_analysis_db = prev_use_analysis
             return False
@@ -2438,6 +2478,7 @@ class App:
                 pass
 
         self.db = connection
+        self._set_analysis_database()
         self.active_databases = db_paths
         self.drive_databases = {root: path for root, _, path in entries if scanstore.is_drive_root(root)}
         self.database = db_paths[0]
@@ -2454,6 +2495,7 @@ class App:
         self.total = sum(entry['total'] for _, entry, _ in entries)
         self.skipped = sum(entry['skipped'] for _, entry, _ in entries)
         self.scan_date = max(entry['date'] for _, entry, _ in entries)
+        self.scan_oldest = min(entry['date'] for _, entry, _ in entries)  # shown to the user: all are at least this fresh
         self.partial = any(entry.get('partial', False) for _, entry, _ in entries)
         if registry['version'] == 1:
             self.scan_scope = registry['legacy'].get('scope', '')
@@ -2487,7 +2529,7 @@ class App:
             self.viz_cache = None
             self.pending_viz_key = None
 
-        when = datetime.fromtimestamp(self.scan_date / 1e9).strftime('%Y-%m-%d %H:%M')
+        when = datetime.fromtimestamp(self.scan_oldest / 1e9).strftime('%Y-%m-%d %H:%M')
         if is_external:
             self.status.set(t('status.reloaded_external_scan', when=when, scope=self.scan_scope))
         else:
@@ -2526,6 +2568,10 @@ class App:
             return False
         if self.job or getattr(self, 'cleanup_active', False):
             self.pending_external_reload = True
+            return False
+        shown = [path for _, _, path in scanstore.active_entries(self.index_directory, registry)]
+        if shown == self._active_db_list():  # another drive was scanned; what the user looks at is unchanged
+            self.last_loaded_updated_ns = registry['updated_ns']
             return False
         return self._load_registry_state(registry, is_external=True)
 
@@ -2702,11 +2748,12 @@ class App:
             *getattr(self, 'session_scans', ()),
         ):
             if database is not None:
-                remove_database(database)
+                self._discard(database)
+        self._set_analysis_database()
         if not self._keep_scan_db_enabled():
             import mcp_helper
             mcp_helper.forget_scans(self.index_directory / 'mcp')
-            scanstore.remove_database(getattr(self, 'analysis_database', self.index_directory / 'analysis.sqlite'))
+            remove_database(self.analysis_database)
         self.models_db.close()
         self.root.destroy()
 
@@ -5086,12 +5133,18 @@ class App:
         rows = self.selection()
         if self.job or not rows or any(row['advice'] not in engine.RECYCLABLE for row in rows):
             return
+        # What the user confirms is judged by the scan they see now, even if an AI program scans meanwhile.
+        try:
+            guard = self.duplicate_guard(rows)
+        except sqlite3.Error as error:
+            devpages.inform(self.root, t('dialog.aborted'), str(error), error=True)
+            return
         if devpages.web_dialogs is not None:
             estimate = t('cleanup.estimated_size', size=pretty(sum(row['size'] for row in rows)))
             lines = [line for row in rows for line in (row['path'], f"    {pretty(row['size'])} · {row['reason']}")]
             devpages.web_dialogs.ask(t('dialog.recycle_title'), t('dialog.recycle_heading', count=len(rows), size=estimate),
                                      lines, t('dialog.recycle_warning') + '\n' + t('cleanup.to_recycle'),
-                                     t('btn.confirm_move'), lambda: self.cleanup(rows))
+                                     t('btn.confirm_move'), lambda: self.cleanup(rows, guard))
             return
         dialog = tk.Toplevel(self.root)
         dialog.title(t('dialog.recycle_title'))
@@ -5111,7 +5164,7 @@ class App:
 
         def proceed():
             dialog.destroy()
-            self.cleanup(rows)
+            self.cleanup(rows, guard)
 
         button(footer, t('btn.confirm_move'), proceed, True).pack(side='right')
         cancel = button(footer, t('btn.cancel'), dialog.destroy)
@@ -5130,18 +5183,88 @@ class App:
         dialog.bind('<Escape>', lambda _: dialog.destroy())
         dialog.grab_set()
 
-    def cleanup(self, rows):
+    def duplicate_guard(self, rows):
+        """({path: digest}, {digest: [every copy]}) of the selected files that are proven duplicates."""
+        digests, copies = {}, {}
+        connection = self._open_workspace(readonly=True)
+        try:
+            for row in rows:
+                match = connection.execute(
+                    'SELECT f.path, d.digest FROM duplicates d CROSS JOIN files f ON f.id=d.id WHERE d.id=?', (row['id'],)).fetchone()
+                if match and match['path'] == row['path']:
+                    digest = match['digest']
+                elif 'digest' in row.keys() and row['digest']:
+                    digest = row['digest']  # listed as a duplicate by a scan that is gone: its copies are unknown
+                    copies.setdefault(digest, [])
+                else:
+                    continue
+                digests[row['path']] = digest
+                if digest not in copies:
+                    copies[digest] = [dict(copy) for copy in connection.execute(
+                        'SELECT f.* FROM duplicates d CROSS JOIN files f ON f.id=d.id WHERE d.digest=?', (digest,))]
+        finally:
+            connection.close()
+        return digests, copies
+
+    def forget_files(self, rows, keep_db):
+        """Take removed files out of the shown scan and out of a newer one an AI program may have saved.
+
+        Runs in the cleanup thread, so keep_db (are scans saved?) is read from the window beforehand."""
+        shown = self._active_db_list()
+        own_analysis = not getattr(self, '_use_analysis_db', False)
+        by_db = {}
+        for row in rows:
+            owner = scanstore.owner_database(row['id'], row['path'], shown)
+            if owner is not None:
+                by_db.setdefault(owner, []).append(row)
+        registry = scanstore.read_registry(self.index_directory) if keep_db else None
+        if registry is not None and registry['version'] == 2:
+            for root, entry, path in scanstore.active_entries(self.index_directory, dict(registry, active_scope='all')):
+                same = [row for row in rows if row['path'][:2].upper() == root[:2].upper()]
+                if same and path not in by_db:
+                    by_db[path] = same
+            if registry['custom'] and self.index_directory / registry['custom']['database'] not in by_db:
+                by_db[self.index_directory / registry['custom']['database']] = list(rows)
+        waiting = []
+        for path, removed in by_db.items():
+            try:
+                scanstore.forget_files(path, removed, analysis=own_analysis and path in shown)
+            except (OSError, sqlite3.Error):
+                waiting.append((path, removed, own_analysis and path in shown))
+        if not own_analysis:
+            scanstore.clear_analysis(self.analysis_database)
+        if waiting:
+            threading.Thread(target=self._forget_later, args=(waiting,), daemon=True).start()
+
+    def _forget_later(self, waiting, pause=3, tries=200):
+        """The files are gone, but an AI program was reading the scan. Update it as soon as that ends."""
+        for _ in range(tries):
+            if self.update_watch_stop.wait(pause):
+                return
+            left = []
+            for path, removed, analysis in waiting:
+                try:
+                    scanstore.forget_files(path, removed, analysis=analysis)
+                except (OSError, sqlite3.Error):
+                    left.append((path, removed, analysis))
+            if len(left) < len(waiting):
+                self.events.put(('files_forgotten', None))
+            waiting = left
+            if not waiting:
+                return
+
+    def cleanup(self, rows, guard=None):
         if self.job or self.cleanup_active or self.closing or self.db is None:
             return
-        selected_ids = {row['id'] for row in rows}
+        if guard is None:
+            guard = self.duplicate_guard(rows)
+        digests, copies = guard
+        keep_db = self._keep_scan_db_enabled()
+        selected = {engine.normal(row['path']) for row in rows}
         hwnd = int(self.root.wm_frame(), 0)
-        active_dbs = self._active_db_list()
-        use_analysis = bool(getattr(self, '_use_analysis_db', False)) or len(active_dbs) > 1
-        analysis_db = getattr(self, 'analysis_database', self.index_directory / 'analysis.sqlite')
         cleanup_report = devpages.CleanupReport('files', [row['path'] for row in rows])
 
         def task():
-            connection = self._open_workspace(readonly=False)
             policy = engine.Policy()
             survivors = {}
             removed = []
@@ -5159,13 +5282,11 @@ class App:
                         meta = engine.checked_file(row)
                         if meta.st_nlink != 1 or policy.classify(path, meta)[1] not in engine.RECYCLABLE:
                             raise OSError(t('dialog.err_not_recyclable'))
-                        match = connection.execute('SELECT digest FROM duplicates WHERE id=?', (row['id'],)).fetchone()
-                        if match:
-                            digest = match['digest']
+                        digest = digests.get(path)
+                        if digest:
                             if digest not in survivors:
-                                copies = connection.execute('SELECT f.* FROM files f JOIN duplicates d ON d.id=f.id WHERE d.digest=?', (digest,)).fetchall()
-                                for copy in copies:
-                                    if copy['id'] in selected_ids:
+                                for copy in copies[digest]:
+                                    if engine.normal(copy['path']) in selected:
                                         continue
                                     try:
                                         if engine.fingerprint(copy, self.cancel, True)[0] == digest:
@@ -5191,63 +5312,11 @@ class App:
                     except engine.Cancelled:
                         errors.extend(t('dialog.stopped_suffix', path=entry['path']) for entry in rows[index:])
                         break
-                # Close the read/federated connection before opening RW connections to owning drive DBs.
-                connection.close()
-                connection = None
                 if removed:
-                    by_db = {}
-                    for row in removed:
-                        owner = scanstore.owner_database(row['id'], row['path'], active_dbs)
-                        if owner is not None:
-                            by_db.setdefault(owner, []).append(row)
-                    any_committed = False
-                    try:
-                        for owner, owner_rows in by_db.items():
-                            for suffix in ('.seal', '.seal.tmp', '.summary.json'):
-                                try:
-                                    Path(str(owner) + suffix).unlink(missing_ok=True)
-                                except OSError:
-                                    pass
-                            wconn = engine.connect(str(owner))
-                            try:
-                                with wconn:
-                                    if engine.is_normalized(wconn):
-                                        for row in owner_rows:
-                                            wconn.execute('DELETE FROM files_raw WHERE id=?', (row['id'],))
-                                            wconn.execute('''
-                                                WITH RECURSIVE ancestors(id) AS (
-                                                    SELECT id FROM folders_raw WHERE path=?
-                                                    UNION ALL
-                                                    SELECT f.parent_id FROM folders_raw f
-                                                    JOIN ancestors a ON f.id=a.id WHERE f.parent_id IS NOT NULL
-                                                ) UPDATE folders_raw SET size=size-?, count=count-1
-                                                  WHERE id IN (SELECT id FROM ancestors)
-                                            ''', (row['folder'], row['size']))
-                                    else:
-                                        for row in owner_rows:
-                                            wconn.execute('DELETE FROM files WHERE id=?', (row['id'],))
-                                            wconn.execute('''
-                                                WITH RECURSIVE ancestors(path) AS (
-                                                    SELECT ? UNION ALL SELECT f.parent FROM folders f
-                                                    JOIN ancestors a ON f.path=a.path WHERE f.parent IS NOT NULL
-                                                ) UPDATE folders SET size=size-?, count=count-1
-                                                  WHERE path IN (SELECT path FROM ancestors)
-                                            ''', (row['folder'], row['size']))
-                                    if not use_analysis:
-                                        wconn.execute('DELETE FROM duplicates')
-                                        wconn.execute('DELETE FROM plan')
-                                        wconn.execute('DELETE FROM growth')
-                                any_committed = True
-                            finally:
-                                wconn.close()
-                    finally:
-                        if use_analysis and any_committed:
-                            scanstore.clear_analysis(analysis_db)
+                    self.forget_files(removed, keep_db)
                 cleanup_report.finish_space()
                 return len(removed), sum(row['size'] for row in removed), errors, cleanup_report
             finally:
-                if connection is not None:
-                    connection.close()
                 if not cleanup_report.save():
                     errors.append(t('cleanup.report_save_error'))
 
@@ -5259,7 +5328,7 @@ class App:
 
 CONFLICT_LOG_LIMIT = 5 * 1024 * 1024
 DATABASE_SUFFIXES = scanstore.DATABASE_SUFFIXES
-LEFTOVER_AGE = 3600  # seconds; never touch a scan file another window may have just created
+LEFTOVER_AGE = scanstore.LEFTOVER_AGE
 
 
 def remove_database(path):
@@ -5274,54 +5343,7 @@ def sweep_leftover_scans(directory, keep=None, now=None):
     A file that another running window has open cannot be deleted on Windows, so that window's
     scan is safe; recent files are also skipped. Returns the bytes freed.
     """
-    now = time.time() if now is None else now
-    if keep is None:
-        keep_set = set()
-    elif isinstance(keep, str):
-        keep_set = {keep}
-    else:
-        keep_set = set(keep)
-    freed = 0
-    bases = set()
-    directory = Path(directory)
-    for path in directory.glob('*.sqlite*'):
-        name = path.name
-        if not name.startswith(('scan-', 'preview-')):
-            continue
-        for suffix in sorted(DATABASE_SUFFIXES, key=len, reverse=True):
-            if suffix and name.endswith(suffix):
-                name = name[:-len(suffix)]
-                break
-        if name.endswith('.sqlite') and name not in keep_set:
-            bases.add(directory / name)
-    mcp_dir = directory / 'mcp'
-    if mcp_dir.is_dir():
-        mcp_keep = set()
-        try:
-            latest = json.loads((mcp_dir / 'latest-scan.json').read_text(encoding='utf-8'))
-            if isinstance(latest.get('database'), str):
-                mcp_keep.add(Path(latest['database']).name)
-        except (OSError, ValueError, TypeError, AttributeError):
-            pass
-        for path in mcp_dir.glob('scan-*.sqlite*'):
-            name = path.name
-            for suffix in sorted(DATABASE_SUFFIXES, key=len, reverse=True):
-                if suffix and name.endswith(suffix):
-                    name = name[:-len(suffix)]
-                    break
-            if name.endswith('.sqlite') and name not in mcp_keep:
-                bases.add(mcp_dir / name)
-    for base in bases:
-        parts = [Path(str(base) + suffix) for suffix in DATABASE_SUFFIXES]
-        try:
-            stats = [part.stat() for part in parts if part.exists()]
-        except OSError:
-            continue
-        if not stats or any(now - meta.st_mtime < LEFTOVER_AGE for meta in stats):
-            continue
-        if remove_database(base):
-            freed += sum(meta.st_size for meta in stats)
-    return freed
+    return scanstore.sweep_leftovers(directory, {keep} if isinstance(keep, str) else keep or (), now)
 
 
 def _scan_db_targets(directory):

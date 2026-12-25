@@ -14,6 +14,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import sqlite3
 import tempfile
 import threading
@@ -26,7 +27,8 @@ if os.name == 'nt':
 DATABASE_SUFFIXES = ('', '.seal', '.seal.tmp', '-wal', '-shm', '-journal', '.summary.json')
 DB_NAME_RE = re.compile(r'scan-[a-zA-Z0-9_-]+\.sqlite')
 REGISTRY_VERSION = 2
-MAX_ATTACHED_DBS = 10
+MAX_ATTACHED_DBS = 9  # SQLite attaches at most 10; growth comparisons need one for the baseline
+LEFTOVER_AGE = 3600  # seconds; never touch a scan file another process may have just created
 
 FILE_ID_STRIDE = 1 << 30
 FOLDER_ID_STRIDE = 1 << 26
@@ -177,8 +179,22 @@ def analysis_db_path(directory):
     return Path(directory) / 'analysis.sqlite'
 
 
+def drive_present(root):
+    """False once a drive was unplugged or its letter changed."""
+    if os.name != 'nt' or not is_drive_root(root):
+        return True
+    return bool(ct.WinDLL('kernel32').GetLogicalDrives() >> (ord(root.strip()[0].upper()) - ord('A')) & 1)
+
+
 def remove_database(path):
-    """Remove a scan database and its sidecar files. Returns False if any part is still in use."""
+    """Remove a scan database and its sidecar files. Returns False if any part is still in use.
+
+    A database another process reads keeps its sidecars too, so it stays complete until it can go.
+    """
+    try:
+        Path(path).unlink(missing_ok=True)
+    except OSError:
+        return False
     removed = True
     for suffix in DATABASE_SUFFIXES:
         try:
@@ -186,6 +202,63 @@ def remove_database(path):
         except OSError:
             removed = False
     return removed
+
+
+def discard_database(directory, path):
+    """Remove a scan nobody kept. One that last-scan.json points to is saved data and stays."""
+    registry = read_registry(directory, keep_missing=True)
+    if registry is None and (Path(directory) / 'last-scan.json').is_file():
+        return False  # unreadable right now: do not guess
+    if registry is not None and Path(path).name in _referenced(registry):
+        return False
+    return remove_database(path)
+
+
+def sweep_leftovers(directory, keep=(), now=None):
+    """Remove scan and preview files that nothing uses any more. Returns the bytes freed.
+
+    A file that another process has open cannot be deleted on Windows, so its scan is safe;
+    recent files are skipped, because a scan may be about to publish them.
+    """
+    now = time.time() if now is None else now
+    directory = Path(directory)
+    places = [(directory, set(keep), ('scan-', 'preview-'))]
+    mcp_dir = directory / 'mcp'
+    if mcp_dir.is_dir():
+        kept = set()
+        with suppress(OSError, ValueError, TypeError, AttributeError, KeyError):
+            latest = json.loads((mcp_dir / 'latest-scan.json').read_text(encoding='utf-8'))
+            kept.add(Path(latest['database']).name)
+        places.append((mcp_dir, kept, ('scan-',)))
+    bases = set()
+    for folder, kept, prefixes in places:
+        for path in folder.glob('*.sqlite*'):
+            name = path.name
+            if not name.startswith(prefixes):
+                continue
+            for suffix in sorted(DATABASE_SUFFIXES, key=len, reverse=True):
+                if suffix and name.endswith(suffix):
+                    name = name[:-len(suffix)]
+                    break
+            if name.endswith('.sqlite') and name not in kept:
+                bases.add(folder / name)
+    freed = 0
+    for base in bases:
+        try:
+            stats = [part.stat() for part in (Path(str(base) + suffix) for suffix in DATABASE_SUFFIXES) if part.exists()]
+        except OSError:
+            continue
+        if not stats or any(now - meta.st_mtime < LEFTOVER_AGE for meta in stats):
+            continue
+        if remove_database(base):
+            freed += sum(meta.st_size for meta in stats)
+    return freed
+
+
+def sweep_unreferenced(directory):
+    """sweep_leftovers for a process that never shows a scan itself, such as the MCP server."""
+    registry = read_registry(directory, keep_missing=True)
+    return sweep_leftovers(directory, _referenced(registry)) if registry is not None else 0
 
 
 def owner_database(row_id, row_path, databases):
@@ -528,8 +601,11 @@ def read_registry(directory, *, keep_missing=False):
     return None
 
 
-def publish_drives(directory, drive_entries, *, active_scope=None, active_roots=None, source='ui'):
+def publish_drives(directory, drive_entries, *, active_scope=None, active_roots=None, source='ui', prune_absent=False):
     """Atomically merge one or more per-drive entries into last-scan.json v2.
+
+    Without active_scope (scans by AI programs) the scope the user is looking at stays. prune_absent also
+    retires the scans of drives that are gone; pass it when every drive of the PC is scanned.
 
     Returns (new_registry, retired_db_paths). Caller should unlink retired paths best-effort
     after releasing any open handles.
@@ -572,13 +648,15 @@ def publish_drives(directory, drive_entries, *, active_scope=None, active_roots=
             if entry.get('database'):
                 new_names.add(entry['database'])
 
+        if prune_absent:
+            for root in [root for root in drives if not drive_present(root)]:
+                retired.append(directory / drives.pop(root)['database'])
+
         if active_scope is not None:
             scope = active_scope
-        elif cur_scope in (None, '', 'custom'):
+        elif cur_scope in (None, '') or (cur_scope == 'custom' and custom is None):
             scope = 'all' if len(drives) > 1 else next(iter(drives), 'all')
         elif is_drive_root(cur_scope) and canon_root(cur_scope) not in drives:
-            scope = 'all'
-        elif is_drive_root(cur_scope) and any(canon_root(r) != canon_root(cur_scope) for r in drive_entries):
             scope = 'all'
         else:
             scope = cur_scope
@@ -652,8 +730,10 @@ def publish_custom(directory, custom_entry, *, source='ui'):
 def referenced_databases(directory):
     """Set of all scan-*.sqlite basenames currently referenced by last-scan.json."""
     registry = read_registry(directory, keep_missing=True)
-    if registry is None:
-        return set()
+    return set() if registry is None else _referenced(registry)
+
+
+def _referenced(registry):
     names = set()
     if registry['version'] == 1:
         name = registry['legacy'].get('database')
@@ -698,7 +778,7 @@ def active_entries(directory, registry=None):
     for root in sorted(drives):
         entry = drives[root]
         path = directory / entry['database']
-        if path.is_file():
+        if path.is_file() and drive_present(root):
             items.append((root, entry, path))
     if not items and custom and (directory / custom['database']).is_file():
         items.append((custom.get('folder') or custom.get('scope', ''), custom, directory / custom['database']))
@@ -720,7 +800,7 @@ def all_drive_entries(directory, registry=None):
     for root in sorted(registry.get('drives') or {}):
         entry = registry['drives'][root]
         path = directory / entry['database']
-        if path.is_file():
+        if path.is_file() and drive_present(root):
             items.append((root, entry, path))
     if not items and registry.get('custom'):
         custom = registry['custom']
@@ -728,6 +808,163 @@ def all_drive_entries(directory, registry=None):
         if path.is_file():
             items.append((custom.get('folder') or custom.get('scope', ''), custom, path))
     return items
+
+
+# ---- upgrade from one database for all drives (0.3.10 and earlier) ----
+
+def migrate_legacy(directory, *, replacing=None, cancel=None):
+    """Split a v1 scan into one database per drive, so scanning one drive does not lose the others.
+
+    replacing: the only drive about to be scanned; a v1 scan of just that drive needs no split.
+    Returns the retired databases to remove. A scan that cannot be split is left as it is.
+    """
+    directory = Path(directory)
+    registry = read_registry(directory)
+    if registry is None or registry['version'] != 1:
+        return []
+    with acquire_drive_lock(directory, 'legacy', cancel=cancel) as lock:
+        registry = read_registry(directory)
+        if not lock.acquired or registry is None or registry['version'] != 1 or registry['legacy'].get('partial'):
+            return []
+        legacy = registry['legacy']
+        source = directory / legacy['database']
+        created = []
+        try:
+            connection = sqlite3.connect(source.resolve().as_uri() + '?mode=ro', uri=True, timeout=10.0)
+            try:
+                if not _db_is_normalized(connection, 'main'):
+                    return []
+                roots = connection.execute(
+                    'SELECT id, path, size, count FROM folders_raw WHERE parent_id IS NULL').fetchall()
+            finally:
+                connection.close()
+            if not roots:
+                return []
+            if not all(is_drive_root(row[1]) for row in roots):
+                if registry['active_scope'] == 'custom':
+                    publish_custom(directory, legacy)  # the same file, now listed as the custom folder
+                return []
+            if len(roots) == 1 and replacing and canon_root(replacing) == canon_root(roots[0][1]):
+                return []
+            if shutil.disk_usage(directory).free < source.stat().st_size * 2:
+                return []
+            entries = {}
+            for root_id, path, size, count in roots:
+                root = canon_root(path)
+                target = directory / make_db_name(root)
+                created.append(target)
+                skipped = _split_drive(source, target, root_id, root, cancel)
+                entries[root] = {
+                    'database': target.name, 'count': count, 'total': size, 'skipped': skipped,
+                    'date': legacy['date'], 'partial': False, 'scope': root,
+                    'elapsed': round(float(legacy.get('elapsed') or 0) * count / max(1, legacy['count']), 1),
+                    'fast': bool(legacy.get('fast')), 'method': '', 'source': 'ui'}
+            _, retired = publish_drives(directory, entries, active_scope=registry['active_scope'])
+        except (OSError, sqlite3.Error, ValueError, TypeError):
+            for target in created:
+                discard_database(directory, target)
+            return []
+    notify_updated(directory)
+    return retired
+
+
+def _split_drive(source, target, root_id, root, cancel):
+    """Copy one drive of a scan into its own database, with the ids of its slot. Returns its unread items."""
+    import engine
+    files, folders, strings = engine.id_bases(drive_slot(root))
+    connection = sqlite3.connect(target, uri=True)
+    try:
+        connection.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-131072;')
+        connection.execute('ATTACH DATABASE ? AS old', (source.resolve().as_uri() + '?mode=ro',))
+        if cancel is not None:
+            connection.set_progress_handler(cancel.is_set, 10_000)
+        for table, stride in (('files_raw', engine.FILE_ID_STRIDE), ('folders_raw', engine.FOLDER_ID_STRIDE),
+                              ('strings', engine.STRING_ID_STRIDE)):
+            if (connection.execute(f'SELECT max(id) FROM old.{table}').fetchone()[0] or 0) >= stride:
+                raise ValueError(f'{table}: too many rows for a drive slot')
+        connection.executescript(engine.TABLES_SCHEMA)
+
+        def block(table):
+            return 'block' if any(row[1] == 'block' for row in connection.execute(f'PRAGMA old.table_info({table})')) else '-1'
+
+        connection.execute('CREATE TEMP TABLE inside (id INTEGER PRIMARY KEY)')
+        connection.execute('INSERT INTO inside WITH RECURSIVE below(id) AS (SELECT ? UNION ALL SELECT f.id '
+                           'FROM old.folders_raw f JOIN below ON f.parent_id = below.id) SELECT id FROM below', (root_id,))
+        connection.execute('INSERT INTO strings SELECT id + ?, val FROM old.strings', (strings,))
+        connection.execute('INSERT INTO folders_raw SELECT id + ?, path, parent_id + ?, size, count FROM old.folders_raw '
+                           'WHERE id IN (SELECT id FROM inside)', (folders, folders))
+        connection.execute(
+            'INSERT INTO files_raw SELECT id + ?, folder_id + ?, name, ext, kind, what_id + ?, advice, reason_id + ?, size, '
+            f'mtime, ctime, {block("files_raw")} FROM old.files_raw WHERE folder_id IN (SELECT id FROM inside) ORDER BY id',
+            (files, folders, strings, strings))
+        connection.execute(f'INSERT INTO issues SELECT id + ?, path, reason, {block("issues")} FROM old.issues '
+                           'WHERE lower(substr(path, 1, 2)) = lower(?)', (files, root[:2]))
+        skipped = connection.execute('SELECT count(*) FROM main.issues').fetchone()[0]
+        version = connection.execute('PRAGMA old.user_version').fetchone()[0]
+        connection.executescript(engine.INDEXES_SCHEMA)
+        connection.execute(f'PRAGMA main.user_version = {int(version)}')
+        connection.commit()
+        connection.execute('DETACH DATABASE old')
+        connection.execute('PRAGMA journal_mode=DELETE')
+        return skipped
+    finally:
+        connection.close()
+
+
+# ---- files the user removed ----
+
+def forget_files(database, rows, *, analysis=False):
+    """Take removed files out of a scan. Rows are found by folder and name, as ids belong to one scan only.
+
+    analysis: this database also holds its own duplicates, growth and plan. Raises sqlite3.Error when
+    another process reads the database for too long.
+    """
+    database = Path(database)
+    if not database.is_file():
+        return
+    connection = sqlite3.connect(database.resolve().as_uri() + '?mode=rw', uri=True, timeout=10.0)
+    try:
+        connection.execute('PRAGMA trusted_schema=OFF')
+        raw = _db_is_normalized(connection, 'main')
+        changed = False
+        with connection:
+            for row in rows:
+                if raw:
+                    found = connection.execute(
+                        'SELECT id, size FROM files_raw WHERE name = ? AND folder_id = (SELECT id FROM folders_raw WHERE path = ?)',
+                        (row['name'], row['folder'])).fetchone()
+                else:
+                    found = connection.execute('SELECT id, size FROM files WHERE path = ?', (row['path'],)).fetchone()
+                if found is None:
+                    continue
+                changed = True
+                if raw:
+                    connection.execute('DELETE FROM files_raw WHERE id = ?', (found[0],))
+                    connection.execute('''
+                        WITH RECURSIVE ancestors(id) AS (
+                            SELECT id FROM folders_raw WHERE path=?
+                            UNION ALL
+                            SELECT f.parent_id FROM folders_raw f
+                            JOIN ancestors a ON f.id=a.id WHERE f.parent_id IS NOT NULL
+                        ) UPDATE folders_raw SET size=size-?, count=count-1 WHERE id IN (SELECT id FROM ancestors)
+                    ''', (row['folder'], found[1]))
+                else:
+                    connection.execute('DELETE FROM files WHERE id = ?', (found[0],))
+                    connection.execute('''
+                        WITH RECURSIVE ancestors(path) AS (
+                            SELECT ? UNION ALL SELECT f.parent FROM folders f
+                            JOIN ancestors a ON f.path=a.path WHERE f.parent IS NOT NULL
+                        ) UPDATE folders SET size=size-?, count=count-1 WHERE path IN (SELECT path FROM ancestors)
+                    ''', (row['folder'], found[1]))
+            if changed and analysis:
+                for table in ('duplicates', 'plan', 'growth'):
+                    connection.execute(f'DELETE FROM {table}')
+    finally:
+        connection.close()
+    if changed:
+        for suffix in ('.seal', '.seal.tmp', '.summary.json'):
+            with suppress(OSError):
+                Path(str(database) + suffix).unlink(missing_ok=True)
 
 
 # ---- analysis.sqlite & federated SQLite views ----
@@ -808,6 +1045,55 @@ def _db_is_normalized(connection, schema):
     return row is not None
 
 
+def merge_overflow(db_paths):
+    """At most MAX_ATTACHED_DBS paths with the same rows: a PC with more drives gets the rest copied together.
+
+    The ids of the drives never collide, so the copy is a plain one. It is reused until one of its scans
+    changes, and removed as a leftover once nothing has it open.
+    """
+    paths = [Path(p) for p in db_paths if p]
+    if len(paths) <= MAX_ATTACHED_DBS:
+        return paths
+    import engine
+    single, rest = paths[:MAX_ATTACHED_DBS - 1], paths[MAX_ATTACHED_DBS - 1:]
+    stamps = [(path.name, path.stat().st_size, path.stat().st_mtime_ns) for path in rest]
+    key = hashlib.sha256(json.dumps(stamps).encode('utf-8')).hexdigest()[:16]
+    target = rest[0].with_name(f'scan-merged-{key}.sqlite')
+    if not target.is_file():
+        pending = target.with_name(f'scan-merged-{key}-{secrets.token_hex(4)}.sqlite')
+        try:
+            connection = sqlite3.connect(pending, uri=True)
+            try:
+                connection.executescript('PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;')
+                connection.executescript(engine.TABLES_SCHEMA)
+                connection.execute(f'PRAGMA user_version = {engine.SCHEMA_VERSION}')
+                # Texts repeat between drives, but each drive looks up its own ids.
+                connection.executescript('DROP TABLE strings; CREATE TABLE strings (id INTEGER PRIMARY KEY, val TEXT NOT NULL);')
+                for path in rest:
+                    connection.execute('ATTACH DATABASE ? AS part', (path.resolve().as_uri() + '?mode=ro',))
+                    if not _db_is_normalized(connection, 'part'):
+                        raise sqlite3.OperationalError('Cannot combine normalized and legacy scan databases')
+                    for table in ('strings', 'folders_raw', 'files_raw', 'issues'):
+                        connection.execute(f'INSERT INTO main.{table} SELECT * FROM part.{table}')
+                    connection.commit()
+                    connection.execute('DETACH DATABASE part')
+                connection.executescript(engine.INDEXES_SCHEMA)
+                connection.execute('PRAGMA journal_mode=DELETE')
+            finally:
+                connection.close()
+            for old in target.parent.glob('scan-merged-*.sqlite'):
+                if old != pending and old != target:
+                    remove_database(old)
+            try:
+                os.replace(pending, target)
+            except OSError:
+                if not target.is_file():  # otherwise another process was faster with the same copy
+                    raise
+        finally:
+            remove_database(pending)
+    return [*single, target]
+
+
 def open_view(db_paths, *, analysis_db=None, readonly=False, timeout=10.0):
     """Open one or more scan DBs as a unified SQLite connection.
 
@@ -819,8 +1105,6 @@ def open_view(db_paths, *, analysis_db=None, readonly=False, timeout=10.0):
     paths = [Path(p) for p in db_paths if p]
     if not paths:
         raise sqlite3.OperationalError('No scan databases available')
-    if len(paths) > MAX_ATTACHED_DBS:
-        raise sqlite3.OperationalError(f'Too many scan databases ({len(paths)} > {MAX_ATTACHED_DBS})')
 
     if len(paths) == 1 and analysis_db is None:
         uri = paths[0].resolve().as_uri() + ('?mode=ro' if readonly else '')
@@ -862,7 +1146,7 @@ def open_view(db_paths, *, analysis_db=None, readonly=False, timeout=10.0):
             _sync_analysis_meta(connection, paths, readonly=False)
 
         aliases = []
-        for index, path in enumerate(paths):
+        for index, path in enumerate(merge_overflow(paths)):
             alias = f'd{index}'
             uri = path.resolve().as_uri() + '?mode=ro'
             connection.execute(f'ATTACH DATABASE ? AS {alias}', (uri,))

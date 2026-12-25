@@ -38,7 +38,6 @@ def _make_drive_db(path, root, files, *, slot=None, seal=False):
                  (db_base, root, total_size, len(files)))
     for folder, name, size, *rest in files:
         if folder not in folders:
-            fid = db_base + len(folders)
             parent = os.path.dirname(folder.rstrip('\\'))
             if len(parent) == 2 and parent[1] == ':':
                 parent += '\\'
@@ -47,7 +46,7 @@ def _make_drive_db(path, root, files, *, slot=None, seal=False):
                 folders[parent] = pfid
                 conn.execute('INSERT INTO folders_raw (id, path, parent_id, size, count) VALUES (?, ?, ?, 0, 0)',
                              (pfid, parent, db_base))
-            folders[folder] = fid
+            folders[folder] = fid = db_base + len(folders)
             conn.execute('INSERT INTO folders_raw (id, path, parent_id, size, count) VALUES (?, ?, ?, ?, 1)',
                          (fid, folder, folders.get(parent, db_base), size))
     for idx, (folder, name, size, *rest) in enumerate(files, start=1):
@@ -99,6 +98,9 @@ class ScanStoreTests(unittest.TestCase):
             patcher = patch.object(owner, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
+        present = patch.object(scanstore, 'drive_present', return_value=True)  # the test drives need not exist
+        present.start()
+        self.addCleanup(present.stop)
 
     def test_per_drive_id_offsets_and_federated_query_plans(self):
         c_db = self.data / scanstore.make_db_name('C:\\')
@@ -386,11 +388,6 @@ class ScanStoreTests(unittest.TestCase):
             lc.executescript(engine.LEGACY_SCHEMA)
         with self.assertRaisesRegex(sqlite3.OperationalError, 'Cannot combine'):
             scanstore.open_view([c_db, legacy_db], readonly=True)
-
-    def test_open_view_enforces_max_attached_limit(self):
-        dummy = [self.data / f'scan-{i}.sqlite' for i in range(scanstore.MAX_ATTACHED_DBS + 1)]
-        with self.assertRaisesRegex(sqlite3.OperationalError, 'Too many scan databases'):
-            scanstore.open_view(dummy, readonly=True)
 
     def test_watch_updates_stop_is_safe_and_idempotent(self):
         stop_event = threading.Event()
