@@ -7,7 +7,6 @@ earlier and may still want back.
 
 import ctypes as ct
 import os
-import winreg
 from ctypes import wintypes as wt
 
 import windows
@@ -35,6 +34,7 @@ def used(root):
 
 def capacity(root):
     """The bin's size limit in bytes; 0 when the drive deletes at once, None when unknown."""
+    import winreg  # not at the top: mcp_server also starts on Linux, where MCP directories inspect it
     kernel = ct.WinDLL('kernel32')
     name = ct.create_unicode_buffer(64)
     if not kernel.GetVolumeNameForVolumeMountPointW(ct.c_wchar_p(root), name, len(name)):

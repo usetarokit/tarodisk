@@ -10,12 +10,14 @@ decides, and remember, which only edits TaroDisk's own list of things to keep. m
 user allows: every call passes through call_tool, which applies the access level and hides private folders.
 Descriptions and errors are written for the AI, in English; names and notes taken from TaroDisk
 follow the app's language.
+
+Outside Windows the server only starts and lists its tools, so MCP directories can inspect it in a Linux
+container. Every tool call there answers that TaroDisk needs Windows.
 """
 
 import ctypes as ct
 import functools
 import json
-import msvcrt
 import os
 import re
 import secrets
@@ -37,6 +39,7 @@ import windows
 from mcp_access import ToolError
 
 SERVER_VERSION = '0.2.0'
+ON_WINDOWS = sys.platform == 'win32'
 PROTOCOLS = ('2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05')
 WAIT = 40.0  # seconds a call may take before it answers "running"; AI programs give up on slower calls
 MAX_ROWS = 500
@@ -901,6 +904,8 @@ client = 'command line'  # who is asking, for the record the user can read; the 
 
 def call_tool(name, arguments):
     """Run a tool within what the user allows, and note the call for them to see."""
+    if not ON_WINDOWS:
+        raise ToolError('TaroDisk works only on Windows 10 and 11. On this system its tools can be listed but not used.')
     started, done = time.monotonic(), False
     try:
         result = _call(name, arguments)
@@ -1020,10 +1025,12 @@ def private_streams():
     nothing = os.open(os.devnull, os.O_RDWR)
     os.dup2(nothing, 0)
     os.dup2(nothing, 1)
-    kernel = ct.WinDLL('kernel32')
-    kernel.SetStdHandle.argtypes = (wt.DWORD, wt.HANDLE)
-    kernel.SetStdHandle(wt.DWORD(-10 & 0xFFFFFFFF), msvcrt.get_osfhandle(0))
-    kernel.SetStdHandle(wt.DWORD(-11 & 0xFFFFFFFF), msvcrt.get_osfhandle(1))
+    if ON_WINDOWS:
+        import msvcrt
+        kernel = ct.WinDLL('kernel32')
+        kernel.SetStdHandle.argtypes = (wt.DWORD, wt.HANDLE)
+        kernel.SetStdHandle(wt.DWORD(-10 & 0xFFFFFFFF), msvcrt.get_osfhandle(0))
+        kernel.SetStdHandle(wt.DWORD(-11 & 0xFFFFFFFF), msvcrt.get_osfhandle(1))
     sys.stdout = sys.stderr
     return reader, writer
 

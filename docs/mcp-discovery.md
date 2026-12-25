@@ -65,4 +65,13 @@ Checked 2026-12-26, Taiwan time. A directory policy or submission form is not pr
 | [GitHub MCP Registry](https://docs.github.com/en/copilot/concepts/customizations/mcp) | A separate curated catalog. Check [GitHub](https://github.com/mcp) separately. An official Registry record does not guarantee inclusion. |
 | [MCP Market](https://mcpmarket.com/submit) and [MCP.so](https://mcp.so/submit) | Optional commercial submission forms. Check current terms, contact information, and obtain explicit spending approval before placing any paid order. |
 
+### Glama
+
+Submitted for review on 2026-12-26. Do not submit it again. After approval, sign in to Glama with the `usetarokit` GitHub account, claim [the listing](https://glama.ai/mcp/servers/usetarokit/tarodisk), then open **Admin → Dockerfile**. Glama indexes a server for search only after its container checks pass.
+
+- Command: `python3 mcp_server.py`, from the repository root
+- Runtime: Python 3.12. No packages, build steps or environment variables are needed.
+
+In the container the server starts and lists its tools. Every tool call answers that TaroDisk needs Windows. The listing must keep saying that TaroDisk is for Windows only.
+
 Keep a dated record of each confirmed listing URL. Do not report a pending submission, HTTP error, or a matching product name from another publisher as an inclusion.

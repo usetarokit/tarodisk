@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -25,3 +27,22 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(plugin['mcpServers']['tarodisk']['args'], ['$' + '{CLAUDE_PLUGIN_ROOT}/' + entry])
             with zipfile.ZipFile(bundle) as archive:
                 self.assertEqual(archive.read('server/index.js').decode(), (root / entry).read_text(encoding='utf-8'))
+
+    def test_server_lists_its_tools_without_windows(self):
+        """MCP directories start the server in a Linux container before they show it in search."""
+        script = (
+            'import ctypes, runpy, subprocess, sys\n'
+            'sys.modules["winreg"] = sys.modules["msvcrt"] = None\n'
+            'del ctypes.WinDLL, ctypes.windll\n'
+            'sys.platform = "linux"\n'
+            'sys.argv = ["mcp_server.py"]\n'
+            'runpy.run_path("mcp_server.py", run_name="__main__")\n')
+        requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
+                    {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'overview'}}]
+        done = subprocess.run([sys.executable, '-c', script], cwd=build_mcpb.ROOT, capture_output=True, timeout=60,
+                              input='\n'.join(map(json.dumps, requests)).encode())
+        answers = {answer['id']: answer['result'] for answer in map(json.loads, done.stdout.splitlines())}
+        self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
+        self.assertIn('overview', [tool['name'] for tool in answers[1]['tools']])
+        self.assertTrue(answers[2]['isError'])
+        self.assertIn('only on Windows', answers[2]['content'][0]['text'])
