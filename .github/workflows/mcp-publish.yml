@@ -1,0 +1,41 @@
+name: Publish TaroDisk MCP metadata
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Published desktop version (0.3.x)
+        required: true
+        type: string
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/master' && github.repository == 'usetarokit/tarodisk'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check public release and extension
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^0\.3\.[0-9]+$ ]]
+          base="https://github.com/usetarokit/tarodisk/releases/download/v$VERSION"
+          curl -fsSL --retry 3 "$base/update-$VERSION.json" -o update.json
+          curl -fsSL --retry 3 "$base/server.json" -o server.json
+          bundle="tarodisk-mcp-$VERSION.mcpb"
+          curl -fsSL --retry 3 "$base/$bundle" -o "$bundle"
+          jq -e --arg v "$VERSION" --arg url "$base/$bundle" --arg sha "$(sha256sum "$bundle" | cut -d' ' -f1)" '
+            .name == "io.github.usetarokit/tarodisk" and .version == $v and
+            any(.packages[]; .registryType == "mcpb" and .identifier == $url and .fileSha256 == $sha)
+          ' server.json
+      - name: Validate and publish with GitHub OIDC
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/modelcontextprotocol/registry/releases/download/v1.8.42/mcp-publisher_linux_amd64.tar.gz -o publisher.tgz
+          echo 'f4d61a0bff64fb829bb9be5baaa09e9d1fa3f63ada3f25d2017ce3a4109ba694  publisher.tgz' | sha256sum -c -
+          tar xzf publisher.tgz mcp-publisher
+          ./mcp-publisher validate server.json
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing server.json
