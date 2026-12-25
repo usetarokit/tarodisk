@@ -10,6 +10,32 @@ Find out what fills your Windows drive and what it would take to recover the spa
 
 **Free and open source · No account · Scans and cleans on your PC only**
 
+### 🤖 Let your AI clean your drive: MCP + Skill built in
+
+Your AI reads the caches, projects and AI models TaroDisk has already sorted out, digs deeper, checks its own picks and proposes a plan. **No file is touched until you press Start Cleaning.**
+
+**One-step setup:** copy this line with the button on the right and paste it into Claude Code, Codex or another AI that can use your PC. It installs everything itself.
+
+```text
+Please install the TaroDisk MCP server and skill for me. Follow this guide step by step: https://raw.githubusercontent.com/usetarokit/tarodisk/master/docs/ai-setup.md
+```
+
+Then ask it: *"What is filling my C: drive?"* Needs TaroDisk 0.3.11 or later. [Setup guide](docs/ai-setup.md) · [How it works and privacy](#use-it-with-an-ai-assistant)
+
+<details>
+<summary>Already have TaroDisk? Set it up with commands</summary>
+
+```powershell
+$taro = "$env:LOCALAPPDATA\Programs\TaroKit Disk Inspector"
+claude mcp add --scope user tarodisk -- "$taro\TaroDiskMCP.exe"   # Codex: codex mcp add tarodisk -- "$taro\TaroDiskMCP.exe"
+$skills = mkdir -Force "$HOME\.claude\skills"                     # Codex: "$HOME\.agents\skills"
+Copy-Item "$taro\_internal\skills\tarodisk" $skills -Recurse -Force
+```
+
+Then restart your AI program.
+
+</details>
+
 [![Dashboard with reclaimable caches, drive space and health, top space users and the space trend (demo data)](docs/images/dashboard-en.png)](docs/images/dashboard-en.png)
 
 [![Space Overview: one treemap per drive, a block for every large folder (demo data)](docs/images/overview-en.png)](docs/images/overview-en.png)
@@ -78,6 +104,28 @@ Quick Clean previews the actual cache roots and cleans only the files recorded b
 
 **Activity Log.** Every cleanup and uninstall is kept on the Activity Log page, newest first: what it removed, how much free space each drive gained, how long it took and what could not be done. It stays on your PC in `history.json` and keeps the last 300 operations.
 
+### Use it with an AI assistant
+
+TaroDisk lets an AI program look at your drive and propose a cleanup. It can start from what TaroDisk already sorted out (caches, rebuildable project folders, AI models, games), run its own read-only queries on the scan, review the exact files with what it knows about your work, and then send one plan.
+
+**You decide.** A proposal opens a TaroDisk window with the exact files. Nothing is touched until you press **Start Cleaning** there. Files the AI picked itself always go to the Recycle Bin, and Windows, program and AppData folders are refused.
+
+| Ask your AI | What TaroDisk gives it |
+| --- | --- |
+| What fills this drive? | Free space and Recycle Bin per drive, largest folders, who owns a folder and whether it may go |
+| What grew since last week? | Folders and files that changed since an earlier scan |
+| What can go? | Known caches, idle project folders, crash dumps, huge logs, old installers, copies proven identical, finished Git worktrees, unused programs and what uninstalled ones left |
+| Undo that | Puts a cleanup back from the Recycle Bin, after you confirm |
+| Keep this one | Remembers it, so no later proposal can include it |
+| Is my SSD healthy? | Status, temperature and wear |
+
+**You set the limits.** In **Settings** > **AI Assistants** you connect or disconnect Claude, Codex, Cursor, VS Code, Gemini CLI and others with one button, choose off, look only, or look and propose, hide private folders, and read what each AI asked for.
+
+- **MCP** (Claude Desktop, Claude Code and other MCP programs): press **Connect** in Settings, or use `TaroDiskMCP.exe` in the TaroDisk folder as the command, or `py -3.12 mcp_server.py` from source. The [setup guide](docs/ai-setup.md) has the exact steps.
+- **Skill and command line** (AI programs that use a terminal): copy [`skills/tarodisk`](skills/tarodisk/SKILL.md) into your AI program's skills folder. `py -3.12 mcp_server.py tools` lists every tool.
+
+A fast scan needs the Windows administrator prompt each time; only the scan runs as administrator. **Privacy:** with a cloud AI, the results it asks for, including file and folder names, are sent to that AI's provider. Your account name is replaced with `%USERPROFILE%` or `%USERNAME%`, and file contents are never sent by TaroDisk. This applies only if you set it up.
+
 ### How it works
 
 | Layer | Design |
@@ -136,7 +184,7 @@ The packaged Python runtime includes its license at `_internal/licenses/python/L
 
 ### Update check and privacy
 
-Disk inspection runs 100% locally: scanning, duplicate detection and cleanup advice never upload your files, file names or paths. Only the two features below go online.
+Disk inspection runs 100% locally: scanning, duplicate detection and cleanup advice never upload your files, file names or paths. Only the two features below go online. If you connect an AI assistant yourself, [it receives the results it asks for](#use-it-with-an-ai-assistant).
 
 **Game names.** The Games page translates common titles with data bundled in the app. **Look Up Names Online** contacts the Steam store only after you press it and confirm. It sends Steam app IDs, or the game name for non-Steam games.
 
@@ -162,6 +210,32 @@ The TaroKit name, logo, and mascot artwork in `assets/` are not licensed for reb
 TaroDisk（磁碟巡覽）協助 Windows 開發者與本機 AI 使用者找出佔空間的檔案，並說明清理後可能需要重新下載或重建哪些內容；「遊戲空間」頁則不用掃描就能看出每款 PC 遊戲佔多少空間。
 
 **免費開源 · 不用註冊帳號 · 掃描與清理都在本機**
+
+### 🤖 叫你的 AI 來清硬碟：內建 MCP + Skill
+
+AI 看得懂 TaroDisk 整理好的快取、專案和 AI 模型，還能自己追查、複查，再提出清理方案。**你按下「開始清理」前，不會動任何檔案。**
+
+**一鍵安裝：**按右邊的複製鈕，把這一行貼給 Claude Code、Codex 等能操作電腦的 AI，它會自己裝好。
+
+```text
+請幫我安裝 TaroDisk 的 MCP 和 skill，照這份說明一步步做：https://raw.githubusercontent.com/usetarokit/tarodisk/master/docs/ai-setup.md
+```
+
+裝好後問它：「我的 C 槽被什麼塞滿了？」需要 TaroDisk 0.3.11 以上。[安裝說明](docs/ai-setup.md) · [運作方式與隱私](#搭配-ai-助理使用)
+
+<details>
+<summary>已經裝好 TaroDisk？直接用指令設定</summary>
+
+```powershell
+$taro = "$env:LOCALAPPDATA\Programs\TaroKit Disk Inspector"
+claude mcp add --scope user tarodisk -- "$taro\TaroDiskMCP.exe"   # Codex: codex mcp add tarodisk -- "$taro\TaroDiskMCP.exe"
+$skills = mkdir -Force "$HOME\.claude\skills"                     # Codex: "$HOME\.agents\skills"
+Copy-Item "$taro\_internal\skills\tarodisk" $skills -Recurse -Force
+```
+
+完成後重新開啟 AI 程式。
+
+</details>
 
 [![儀表板顯示可清理的快取、磁碟空間與硬碟健康、主要佔用與空間趨勢（示範資料）](docs/images/dashboard-zh-tw.png)](docs/images/dashboard-zh-tw.png)
 
@@ -218,6 +292,28 @@ Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.10.exe" -Argume
 - **安裝檔是怎麼做出來的？** 完整原始碼以 GPL-3.0 公開在這個儲存庫。發行檔由 GitHub Actions 的 Windows CI（`.github/workflows/windows.yml`）從公開原始碼建置，建置紀錄任何人都看得到。
 - **TaroDisk 會上傳我的檔案或資料嗎？** 不會。掃描和清理都在你的電腦上完成。程式只會向 tarokit.com 讀取 `release.json` 確認有沒有新版本，不送出檔名、路徑、使用者名稱或任何識別碼，也可以在設定中關閉自動檢查更新。遊戲頁的「線上查詢名稱」只有在你按下並確認後，才會向 Steam 商店送出遊戲 ID 或名稱。
 - **可攜版也會出現嗎？以後每次都會跳嗎？** 可攜版解壓縮後第一次執行，也可能出現同樣的視窗，做法相同。通常只在第一次開啟剛下載的檔案時出現。安裝版的「立即更新」會先驗證更新資訊的數位簽章，以及安裝檔的大小與 SHA-256，才會安裝。
+
+### 搭配 AI 助理使用
+
+AI 可以透過 TaroDisk 查看硬碟並提出清理方案：先用 TaroDisk 整理好的分類（快取、可重建的專案資料夾、AI 模型、遊戲），再對掃描結果做自己的唯讀查詢，並依它對你工作的了解複查實際檔案，最後送出一份方案。
+
+**刪不刪由你決定。** 方案會開啟 TaroDisk 視窗，列出實際檔案；按下「開始清理」之前不會動任何檔案。AI 自己挑的檔案一律移到資源回收筒，Windows、程式和 AppData 資料夾會被拒絕。
+
+| 問 AI | TaroDisk 提供什麼 |
+| --- | --- |
+| 這顆硬碟被什麼塞滿？ | 各磁碟的剩餘空間與資源回收筒用量、最大的資料夾、資料夾屬於哪個程式、能不能清 |
+| 上週到現在多了什麼？ | 和先前掃描相比，變大的資料夾與檔案 |
+| 哪些可以清？ | 已知快取、閒置專案資料夾、當機記錄、過大的記錄檔、舊安裝檔、內容確認相同的重複檔、已完成的 Git worktree、少用的程式與解除安裝後的殘留 |
+| 剛剛清錯了 | 經你確認後，從資源回收筒放回原位 |
+| 這個要留 | 記住決定，之後的提案都不會包含它 |
+| SSD 還健康嗎？ | 狀態、溫度與磨耗 |
+
+**範圍由你設定。** 在「設定」的「AI 助理」可以一鍵連接或中斷 Claude、Codex、Cursor、VS Code、Gemini CLI 等程式，選擇關閉、只能查看或可以提案，隱藏私人資料夾，並查看每個 AI 查過什麼。
+
+- **MCP**（Claude 桌面版、Claude Code 等）：在「設定」按「連接」，或把指令填成 TaroDisk 資料夾裡的 `TaroDiskMCP.exe`，或從原始碼執行 `py -3.12 mcp_server.py`。詳細步驟見[安裝說明](docs/ai-setup.md)。
+- **Skill 加命令列**（會用終端機的 AI）：把 [`skills/tarodisk`](skills/tarodisk/SKILL.md) 複製到 AI 程式的 skills 資料夾。`py -3.12 mcp_server.py tools` 會列出所有工具。
+
+快掃每次都需要 Windows 系統管理員提示，而且只有掃描程式會提權。**隱私：**使用雲端 AI 時，它查詢的結果（包含檔案和資料夾名稱）會傳給該 AI 業者。帳號名稱會換成 `%USERPROFILE%` 或 `%USERNAME%`，TaroDisk 不會傳送檔案內容。只有你自己設定連接後才會發生。
 
 ### 設計與建置
 
@@ -279,7 +375,7 @@ py -3.12 -m venv .venv
 
 結果和設定存放在 `%LOCALAPPDATA%\TaroKit\DiskInspector`。「空間變化」每天保留一份比較基準，最多保留 5 天。程式發生未預期的錯誤時，詳細內容會寫入同一資料夾的 `error.log`（上限 1 MB），只留在你的電腦上，回報問題時可附上。
 
-磁碟檢查功能 100% 本機執行：掃描、重複檔案比對與清理建議都不會上傳檔案、檔名或路徑。只有以下兩項功能會連網。
+磁碟檢查功能 100% 本機執行：掃描、重複檔案比對與清理建議都不會上傳檔案、檔名或路徑。只有以下兩項功能會連網。若你自行連接 AI 助理，[它會收到自己查詢的結果](#搭配-ai-助理使用)。
 
 **遊戲名稱。** 遊戲空間頁以程式內建資料翻譯常見遊戲名稱。只有按下「線上查詢名稱」並確認後才會連上 Steam 商店，送出 Steam 遊戲編號；非 Steam 遊戲則送出遊戲名稱。
 

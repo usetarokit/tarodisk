@@ -570,6 +570,11 @@ class SettingsPage:
                         style='Panel.TCheckbutton', command=self.on_toggle_keep_db).pack(anchor='w')
         hint_label(storage, 'settings.keep_scan_db_hint')
 
+        self.to_bin = tk.BooleanVar(value=cleaners.to_bin_setting())
+        ttk.Checkbutton(storage, text=t('settings.cache_to_bin'), variable=self.to_bin, style='Panel.TCheckbutton',
+                        command=lambda: i18n.update_settings(cache_to_bin=bool(self.to_bin.get()))).pack(anchor='w')
+        hint_label(storage, 'settings.cache_to_bin_hint')
+
         self.baseline_check = ttk.Checkbutton(
             storage, text=t('settings.auto_baseline'), variable=app.auto_baseline,
             style='Panel.TCheckbutton', command=app.toggle_auto_baseline,
@@ -2249,6 +2254,9 @@ class App:
         for database in (self.pending_database, self.pending_preview, self.session_scan):
             if database is not None:
                 remove_database(database)
+        if not self._keep_scan_db_enabled():
+            import mcp_helper
+            mcp_helper.forget_scans(self.index_directory / 'mcp')
         self.models_db.close()
         self.root.destroy()
 
@@ -4828,7 +4836,8 @@ def _scan_db_targets(directory):
     base = Path(directory)
     scan_targets = []
     if base.is_dir():
-        for pattern in ('scan-*.sqlite*', 'mft-*.sqlite*', 'preview-*.sqlite*', 'mft-conflicts.jsonl*'):
+        for pattern in ('scan-*.sqlite*', 'mft-*.sqlite*', 'preview-*.sqlite*', 'mft-conflicts.jsonl*',
+                        'mcp/scan-*.sqlite*'):
             scan_targets.extend(p for p in base.glob(pattern) if p.is_file())
         last_scan = base / 'last-scan.json'
         if last_scan.is_file():
@@ -4958,6 +4967,9 @@ def claim_single_instance(argv):
 def main():
     if sys.platform != 'win32':
         raise SystemExit(t('app.win_only'))
+    if sys.argv[1:2] in (['--mcp-scan'], ['--mcp-clean']):  # started by mcp_server.py, beside any open window
+        import mcp_helper
+        raise SystemExit(mcp_helper.main(sys.argv[1:]))
     if sys.argv[1:] == ['--web-smoke-test']:
         import web_desktop
         windows.enable_dpi_awareness()

@@ -107,6 +107,24 @@ def drives():
             for kind in [kernel.GetDriveTypeW(ct.c_wchar_p(root))] if kind in (2, 3)]
 
 
+def elevates_as_self():
+    """True when the administrator prompt keeps this account, because it is an administrator running with
+    ordinary rights. A standard user's prompt starts the program as somebody else, with other folders."""
+    kernel, advapi = ct.WinDLL('kernel32'), ct.WinDLL('advapi32')
+    kernel.GetCurrentProcess.restype = wt.HANDLE
+    advapi.OpenProcessToken.argtypes = (wt.HANDLE, wt.DWORD, ct.POINTER(wt.HANDLE))
+    advapi.GetTokenInformation.argtypes = (wt.HANDLE, ct.c_int, ct.c_void_p, wt.DWORD, ct.POINTER(wt.DWORD))
+    kernel.CloseHandle.argtypes = (wt.HANDLE,)
+    token, kind, size = wt.HANDLE(), wt.DWORD(), wt.DWORD()
+    if not advapi.OpenProcessToken(kernel.GetCurrentProcess(), 8, ct.byref(token)):  # TOKEN_QUERY
+        return False
+    try:
+        return bool(advapi.GetTokenInformation(token, 18, ct.byref(kind), ct.sizeof(kind), ct.byref(size))  # elevation type
+                    and kind.value == 3)  # TokenElevationTypeLimited
+    finally:
+        kernel.CloseHandle(token)
+
+
 def volume_root(path):
     buffer = ct.create_unicode_buffer(32768)
     if ct.windll.kernel32.GetVolumePathNameW(ct.c_wchar_p(os.path.abspath(path)), buffer, len(buffer)):

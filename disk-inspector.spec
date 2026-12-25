@@ -22,10 +22,12 @@ a = Analysis(
         (str(Path(sys.base_prefix) / 'LICENSE.txt'), 'licenses/python'),
         (str(ROOT / 'assets'), 'assets'),
         (str(ROOT / 'locales'), 'locales'),
+        (str(ROOT / 'skills'), 'skills'),
         (str(ROOT / 'frontend' / 'dist'), 'frontend/dist'),
     ],
     # pywebview loads its native backend and Python.NET bridge dynamically.
     hiddenimports=collect_submodules('webview') + [
+        'mcp_helper', 'mcp_restore', 'mcp_insight', 'mcp_agents', 'mcp_access', 'mcp_connect', 'web_assistant',
         'clr', 'clr_loader', 'pythonnet',
     ],
     hookspath=[],
@@ -52,10 +54,28 @@ exe = EXE(
     icon=str(ROOT / 'assets' / 'disk-inspector.ico'),
 )
 
+# A console program, because AI programs talk to it over stdin and stdout. It shares _internal with the app.
+mcp = Analysis([str(ROOT / 'mcp_server.py')], pathex=[str(ROOT)], excludes=['pytest', 'unittest', 'pydoc', 'doctest'])
+mcp_exe = EXE(
+    PYZ(mcp.pure),
+    mcp.scripts,
+    [],
+    exclude_binaries=True,
+    name='TaroDiskMCP',
+    debug=False,
+    strip=False,
+    upx=False,
+    console=True,
+    icon=str(ROOT / 'assets' / 'disk-inspector.ico'),
+)
+
 coll = COLLECT(
     exe,
+    mcp_exe,
     a.binaries,
     a.datas,
+    mcp.binaries,
+    mcp.datas,
     strip=False,
     upx=False,
     upx_exclude=[],

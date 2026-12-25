@@ -5,12 +5,15 @@ import ctypes.wintypes as wt
 import functools
 import json
 import multiprocessing
+import os
+import sqlite3
 import sys
 import threading
 import time
 import tkinter as tk
 
 import askai
+import cleaners
 import dashboard
 import dashboard_data
 import errorlog
@@ -164,6 +167,8 @@ class Controller:
         self.refresh_page = None
         self.health = HealthReader()
         self.dialogs = WebDialogs()
+        self.assistant = None
+        self.show_until = None
 
     def can_scan(self):
         app = self.app
@@ -212,14 +217,18 @@ class Controller:
 
     def settings(self, page):
         app = self.app
+        if self.assistant is None:
+            import web_assistant
+            self.assistant = web_assistant.Assistant()
         return dict(language=i18n.configured_locale(), languages=self.desktop.language_options(),
                     aiProvider=askai.default_provider(),
                     aiProviders=[[pid, label] for pid, label, _, _ in askai.PROVIDERS],
                     alwaysAdmin=i18n.read_settings().get('always_admin') is True,
                     tray=TrayMinimizer.enabled(),
                     auto=page.auto_update.get(), fast=app.fast_scan.get(), keep=app.keep_scan_db.get(),
-                    baseline=app.auto_baseline.get(), storage=page.storage_var.get(),
+                    baseline=app.auto_baseline.get(), toBin=cleaners.to_bin_setting(), storage=page.storage_var.get(),
                     values=[app.large_threshold.get(), app.threshold.get(), app.days.get()],
+                    assistant=self.assistant.snapshot(),
                     feedback=page.defaults_feedback.get(), storage_feedback=page.storage_feedback.get())
 
     def update(self):
@@ -294,6 +303,8 @@ class Controller:
             page.auto_update.set(value)
         elif name == 'alwaysAdmin' and isinstance(value, bool):
             i18n.update_settings(always_admin=value)
+        elif name == 'toBin' and isinstance(value, bool):
+            i18n.update_settings(cache_to_bin=value)
         elif name == 'tray' and isinstance(value, bool):
             i18n.update_settings(**{TO_TRAY: value})
         elif name == 'aiProvider' and isinstance(value, str) and value in askai.PROVIDER_IDS:
@@ -314,8 +325,36 @@ class Controller:
             if not page.defaults_feedback.get():
                 for var, val in zip(variables, old):
                     var.set(val)
-        else:
+        elif not (self.assistant and self.assistant.configure(app, name, value)):
             raise ValueError(name)
+
+    def show_requested(self):
+        """Open the folder an AI program asked for: in Space Overview, or in Explorer when the scan lacks it."""
+        import mcp_helper
+        app = self.app
+        try:
+            wanted = json.loads(mcp_helper.SHOW.read_text(encoding='utf-8'))
+            path, age = str(wanted['path']), time.time() - float(wanted['time'])
+        except (OSError, ValueError, KeyError, TypeError):
+            return
+        if self.show_until is None:
+            self.show_until = time.monotonic() + 20  # a fresh start needs a moment to load the last scan
+        loading = app.busy_anywhere() or (app.db is None and (app.index_directory / 'last-scan.json').is_file())
+        if loading and age < 120 and time.monotonic() < self.show_until:
+            return
+        self.show_until = None
+        mcp_helper.SHOW.unlink(missing_ok=True)
+        if age >= 120 or not os.path.isdir(path):
+            return
+        try:
+            row = None if loading or app.db is None else app.db.execute(
+                'SELECT path FROM folders WHERE path = ? COLLATE NOCASE', (path,)).fetchone()
+        except sqlite3.Error:
+            row = None
+        if row:
+            app.browse_folder(row[0])
+        else:
+            windows.reveal(path, directory=True)
 
     def action(self, name, args):
         import web_explorer
@@ -404,6 +443,8 @@ class Controller:
         result = self.action(name, args)
         if self.app.closing:
             return {'closing': True}
+        if name == 'snapshot':
+            self.show_requested()
         state = self.snapshot()
         # Skip IPC serialization and Vue updates when no field on screen changed.
         if name == 'snapshot' and state == self.last_state:

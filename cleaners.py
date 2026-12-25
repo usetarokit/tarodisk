@@ -20,7 +20,9 @@ from functools import cache
 from pathlib import Path
 
 import native_scanner
-from i18n import t
+import recyclebin
+import windows
+from i18n import read_settings, t
 
 SAFE, COST, INFO = 'safe', 'cost', 'info'
 REPARSE = 0x400
@@ -28,6 +30,10 @@ OFFLINE = 0x1000 | 0x40000 | 0x400000
 CLOUD_TAG, CLOUD_TAG_MASK = 0x9000001A, 0xFFFF0FFF  # IO_REPARSE_TAG_CLOUD and CLOUD_1..F
 NO_WINDOW = 0x08000000
 DAY = 86400
+BIN_MAX_PATH = 248  # below MAX_PATH, the limit of what the Recycle Bin takes
+BIN_PREFIX = 80  # X:\$Recycle.Bin\<user SID>\$RXXXXXX, the folder an item gets inside the bin
+LINK = 'link'  # the kind of a link in a snapshot, where files and folders have their S_IFMT
+BIN_BATCH = 200  # items handed to Windows per Recycle Bin operation
 
 
 def safety_label(level):
@@ -63,7 +69,7 @@ class Target:
     def group_label(self):
         return group_label(self.group)
 
-    def method(self):
+    def method(self, to_bin=False):
         if self.key == 'recyclebin':
             return t('cleaners.method.recyclebin')
         if self.safety == INFO:
@@ -71,7 +77,7 @@ class Target:
         age = t('cleaners.method.age_suffix', days=self.min_age_days) if self.min_age_days else ''
         if self.command_only:
             return t('cleaners.method.manual')
-        return t('cleaners.method.delete_contents', age=age)
+        return t('cleaners.method.bin_contents' if to_bin else 'cleaners.method.delete_contents', age=age)
 
 
 @dataclass
@@ -593,6 +599,8 @@ class CleanupPlan:
     size: int = 0
     files: int = 0
     recycle_bin: tuple | None = None
+    whole: bool = False  # the roots themselves go too, not only what is inside them
+    direct: bool = False  # the user chose permanent deletion because the Recycle Bin cannot take it
 
 
 class FileIDInfo(ct.Structure):
@@ -607,6 +615,18 @@ def cleanup_identity(path, meta):
     if stat.S_ISREG(meta.st_mode):
         identity += (meta.st_size, meta.st_mtime_ns, meta.st_nlink)
     return identity
+
+
+def link_identity(path, meta):
+    """The identity of a junction or symbolic link itself, which is moved with its folder and never followed.
+    None for anything else, including a mounted volume."""
+    if getattr(meta, 'st_file_attributes', 0) & OFFLINE or not meta.st_ino:
+        return None
+    if not stat.S_ISLNK(meta.st_mode) and getattr(meta, 'st_reparse_tag', 0) != stat.IO_REPARSE_TAG_MOUNT_POINT:
+        return None
+    if 'volume{' in os.readlink(extended(path)).lower():
+        return None
+    return (meta.st_dev, meta.st_ino, getattr(meta, 'st_birthtime_ns', meta.st_ctime_ns), LINK, 0, meta.st_mtime_ns)
 
 
 @cache
@@ -659,7 +679,6 @@ def delete_locked(path, identity):
 
 
 def cleanup_root(path, excluded):
-    import windows
     path = Path(path)
     if not path.is_absolute() or len(path.drive) != 2:
         raise OSError(t('engine.err.need_dir'))
@@ -692,9 +711,11 @@ def cleanup_root(path, excluded):
     return path, ancestors
 
 
-def prepare(target, cancel, excluded=()):
-    """Snapshot the exact paths eligible for cleanup before the user confirms."""
-    plan = CleanupPlan(target)
+def prepare(target, cancel, excluded=(), *, paths=None):
+    """Snapshot the exact paths eligible for cleanup before the user confirms.
+
+    paths replaces the catalog locations with exact files and folders, which are then moved whole."""
+    plan = CleanupPlan(target, whole=paths is not None)
     if target.safety == INFO or target.command_only:
         return plan
     if target.key == 'recyclebin':
@@ -707,6 +728,10 @@ def prepare(target, cancel, excluded=()):
         if cancel.is_set() or any(within(path, folder) for folder in excluded):
             return None
         try:
+            link = link_identity(path, meta) if plan.whole else None
+            if link:
+                plan.files += 1
+                return CleanupEntry(path.name, link, None)
             identity = cleanup_identity(path, meta)
             if stat.S_ISREG(meta.st_mode):
                 if file_age_time(meta) > cutoff:
@@ -733,7 +758,7 @@ def prepare(target, cancel, excluded=()):
             plan.errors.append(f'{path} · {error}')
         return None
 
-    for resolved, _ in resolve(target):
+    for resolved in paths if paths is not None else [path for path, _ in resolve(target)]:
         if cancel.is_set():
             break
         try:
@@ -762,8 +787,154 @@ def largest_files(plan, limit):
     return heapq.nlargest(limit, walk())
 
 
-def clean(plan, cancel, progress, hwnd=None):
-    """Execute only the items in a confirmed snapshot."""
+def to_bin_setting():
+    """Whether caches go to the Recycle Bin (the default) instead of being deleted at once."""
+    return read_settings().get('cache_to_bin', True) is not False
+
+
+def entry_size(item):
+    return item.identity[4] if item.children is None else sum(map(entry_size, item.children))
+
+
+def entry_files(item):
+    return 1 if item.children is None else sum(map(entry_files, item.children))
+
+
+def bin_shortfall(plans):
+    """Keys of plans the Recycle Bin has no room for, filling it in order. Those are never moved."""
+    left, short = {}, set()
+    emptied = any(plan.recycle_bin is not None for plan in plans)
+    for plan in plans:
+        for path, _, item in plan.roots:
+            drive = windows.volume_root(path)
+            if drive not in left:
+                free = recyclebin.room(drive) if drive else 0
+                if emptied and drive:  # the bin is emptied first, so its present contents do not count
+                    free = int((recyclebin.capacity(drive) or 0) * recyclebin.MARGIN)
+                left[drive] = free
+            size = entry_size(item)
+            if size > left[drive]:
+                short.add(plan.target.key)
+            else:
+                left[drive] -= size
+    return short
+
+
+def bin_problem(plan):
+    """Why the Recycle Bin does not take a plan: it is off or unreadable on that drive, or too full."""
+    drives = {windows.volume_root(path) for path, _, _ in plan.roots}
+    return t('cleaners.err.bin_full' if all(map(recyclebin.usable, drives)) else 'cleaners.err.bin_off')
+
+
+def keep_to_bin_room(plans, short=None):
+    """Empty the plans that do not fit in the Recycle Bin, so the confirmation shows they are left alone."""
+    short = bin_shortfall(plans) if short is None else short
+    for plan in plans:
+        if plan.target.key in short:
+            problem = bin_problem(plan)
+            plan.roots.clear()
+            plan.size = plan.files = 0
+            plan.errors.insert(0, problem)
+
+
+def _unchanged(path, item):
+    """True when path still holds exactly the confirmed snapshot, so it can be moved as one piece."""
+    try:
+        found = link_identity if item.identity[3] == LINK else cleanup_identity
+        if found(path, os.lstat(extended(path))) != item.identity:
+            return False
+        if item.children is None:
+            return True
+        with os.scandir(extended(path)) as entries:
+            names = {entry.name for entry in entries}
+    except OSError:
+        return False
+    return (names == {child.name for child in item.children}
+            and all(_unchanged(path / child.name, child) for child in item.children))
+
+
+def _fits_bin_path(path, item):
+    """False when a name inside is too long for the Recycle Bin. Windows would then offer to delete the
+    item for good, with Yes as the default answer, so such an item must never be handed over."""
+    def longest(item):
+        return max((1 + len(child.name) + longest(child) for child in item.children or ()), default=0)
+    inside = longest(item)
+    return len(str(path)) + inside < BIN_MAX_PATH and BIN_PREFIX + inside < BIN_MAX_PATH
+
+
+def _recycle(plan, cancel, progress, hwnd):
+    """Move a confirmed snapshot to the Recycle Bin. Whole folders go as one item when nothing in
+    them changed; otherwise only their confirmed files do."""
+    moved = count = 0
+    errors = list(plan.errors)
+
+    def split(path, item):
+        """The pieces of a folder to move, after checking each one against the snapshot."""
+        pieces = []
+        try:
+            if cleanup_identity(path, os.lstat(extended(path))) != item.identity:
+                raise OSError(t('dialog.err_replaced'))
+            for child in item.children:
+                if cancel.is_set():
+                    break
+                place = path / child.name
+                if _unchanged(place, child):
+                    if _fits_bin_path(place, child):
+                        pieces.append((place, child))
+                    elif child.children:
+                        pieces.extend(split(place, child))
+                    else:
+                        errors.append(t('cleaners.err.bin_path', path=place))
+                elif child.children is None:
+                    errors.append(f"{place} · {t('dialog.err_replaced')}")
+                else:
+                    pieces.extend(split(place, child))
+        except OSError as error:
+            errors.append(f'{path} · {error}')
+        return pieces
+
+    for path, ancestors, root in plan.roots:
+        if cancel.is_set():
+            break
+        try:
+            drive = windows.volume_root(path)
+            if not drive or entry_size(root) > recyclebin.room(drive):
+                raise OSError(bin_problem(plan))
+            with ExitStack() as stack:
+                for parent, identity in ancestors:
+                    stack.enter_context(locked_path(parent, identity))
+                if plan.whole and _fits_bin_path(path, root) and _unchanged(path, root):
+                    pieces = [(path, root)]
+                elif root.children is not None:
+                    pieces = split(path, root)
+                elif not _fits_bin_path(path, root):
+                    raise OSError(t('cleaners.err.bin_path', path=path))
+                elif _unchanged(path, root):
+                    pieces = [(path, root)]
+                else:
+                    raise OSError(t('dialog.err_replaced'))
+                while pieces and not cancel.is_set():
+                    batch, pieces = pieces[:BIN_BATCH], pieces[BIN_BATCH:]
+                    recyclebin.send([str(place) for place, _ in batch], hwnd)
+                    for place, item in batch:
+                        if not os.path.lexists(extended(place)):
+                            moved += entry_size(item)
+                            count += entry_files(item)
+                        elif item.children:  # something inside is in use: move the rest of it
+                            pieces.extend(split(place, item))
+                        elif item.children is None:
+                            errors.append(t('cleaners.err.in_use', path=place))
+                    progress(str(batch[-1][0]), moved)
+        except OSError as error:
+            errors.append(f'{path} · {error}')
+    return moved, count, errors
+
+
+def clean(plan, cancel, progress, hwnd=None, *, to_bin=False):
+    """Execute only the items in a confirmed snapshot. to_bin moves them to the Recycle Bin, and the
+    first number returned is then the size moved: the space is free once the user empties the bin."""
+    if to_bin and not plan.direct and plan.recycle_bin is None and not cancel.is_set():
+        return _recycle(plan, cancel, progress, hwnd)
     freed = count = 0
     errors = list(plan.errors)
     if cancel.is_set():

@@ -182,6 +182,11 @@ def configured_locale() -> str:
     return _configured
 
 
+def catalog() -> dict[str, str]:
+    """Every text in the active language, with the fallback for missing ones."""
+    return {**_fallback_catalog, **{key: text for key, text in _catalog.items() if text}}
+
+
 def ui_font() -> str:
     return FONTS.get(_active, 'Segoe UI')
 

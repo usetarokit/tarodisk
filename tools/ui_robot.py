@@ -38,6 +38,7 @@ import dashboard_data  # noqa: E402
 import devpages  # noqa: E402
 import engine  # noqa: E402
 import games  # noqa: E402
+import recyclebin  # noqa: E402
 import updates  # noqa: E402
 import windows  # noqa: E402
 import app as disk_app  # noqa: E402
@@ -158,6 +159,15 @@ def sandbox_recycle(path, hwnd):
 
 
 windows.recycle = sandbox_recycle
+
+
+def sandbox_send(paths, hwnd=None):
+    for path in paths:
+        sandbox_recycle(path, hwnd)
+
+
+recyclebin.send = sandbox_send  # Quick Clean moves caches in batches
+recyclebin.room = lambda root: 1 << 40
 disk_app.filedialog.askdirectory = lambda **options: str(SCAN_DIR)
 
 scan_gate = threading.Event()
@@ -289,7 +299,7 @@ class Robot:
         def find():
             return next((w for w in self.root.winfo_children()
                          if isinstance(w, tk.Toplevel) and w.winfo_exists() and w.title() == title), None)
-        self.wait(lambda: find() is not None, f'the "{title}" window')
+        self.wait(lambda: find() is not None and find().winfo_viewable(), f'the "{title}" window')
         return find()
 
     def answer(self, title, button_text):

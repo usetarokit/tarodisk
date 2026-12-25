@@ -2,6 +2,7 @@
 import { ref, watch } from 'vue'
 import { act, appearance, state, t } from './bridge'
 import { ExternalLink, Monitor, Moon, Sun, Trash2, Languages, Database, SlidersHorizontal, FolderOpen, ShieldCheck, Heart } from 'lucide-vue-next'
+import AiAccess from './AiAccess.vue'
 import logo from '../../assets/disk-inspector.png'
 const props = defineProps<{mode:string,data:any}>()
 const defaults = ref<string[]>([...(props.data.values ?? [])])
@@ -32,6 +33,7 @@ async function reset() {
       <label class="pref">{{t('update.auto_check')}}<input type="checkbox" role="switch" :checked="data.auto" @change="setting('auto',!data.auto)"></label>
       <div class="pref"><p class="muted">{{t('update.privacy_note')}}</p><button class="btn" :disabled="state?.checking" @click="act('check')">{{t('update.check_now')}}</button></div>
     </section>
+    <AiAccess v-if="data.assistant" :data="data.assistant"/>
     <section class="panel">
       <h2><SlidersHorizontal/>{{t('settings.section.scanning')}}</h2>
       <label class="pref"><span class="pref-lead"><ShieldCheck/><span>{{t('web.alwaysAdmin')}}<small>{{t('web.adminHint')}}</small></span></span>
@@ -47,6 +49,9 @@ async function reset() {
       <label v-for="key in ['keep','baseline']" :key="key" class="pref">
         <span>{{t(key==='keep'?'settings.keep_scan_db':'settings.auto_baseline')}}<small>{{t(key==='keep'?'settings.keep_scan_db_hint':'settings.auto_baseline_hint')}}</small></span>
         <input type="checkbox" role="switch" :checked="data[key]" :disabled="state?.busy || (key==='baseline'&&!data.keep)" @change="setting(key,!data[key])">
+      </label>
+      <label class="pref"><span>{{t('settings.cache_to_bin')}}<small>{{t('settings.cache_to_bin_hint')}}</small></span>
+        <input type="checkbox" role="switch" :checked="data.toBin" @change="setting('toBin',!data.toBin)">
       </label>
       <div class="pref"><span>{{data.storage}}</span><button class="btn danger" :disabled="state?.busy" @click="setting('delete')"><Trash2/>{{t('settings.btn_delete_sql')}}</button></div>
       <p v-if="data.storage_feedback">{{data.storage_feedback}}</p>

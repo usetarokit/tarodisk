@@ -124,12 +124,14 @@ def ask(root, px, title, heading, lines, warning, action_text, then, cards=None)
         then()
 
 
-def ask_yes(root, title, message, action_text, then):
-    """A yes/no question; then() runs on yes. No is the default."""
+def ask_yes(root, title, message, action_text, then, on_no=None):
+    """A yes/no question; then() runs on yes, on_no() otherwise. No is the default."""
     if web_dialogs is not None:
-        web_dialogs.question(title, message, action_text, then)
+        web_dialogs.question(title, message, action_text, then, on_no)
     elif messagebox.askyesno(title, message, default=messagebox.NO, parent=root):
         then()
+    elif on_no is not None:
+        on_no()
 
 
 def pick(root, function, **options):
@@ -414,6 +416,7 @@ class QuickClean(Page):
     def __init__(self, parent, app):
         super().__init__(parent, app, t('quick.title'), t('quick.subtitle'))
         self.admin = cleaners.is_admin()
+        self.to_bin = cleaners.to_bin_setting()
         self.measures = {}
         self.checked = set()
         self.touched = set()
@@ -470,7 +473,7 @@ class QuickClean(Page):
             self.groups[group] = self.tree.insert('', 'end', text=cleaners.group_label(group), open=True, tags=('group',))
         for target in cleaners.CATALOG:
             iid = self.tree.insert(self.groups[target.group], 'end', text=f'{OFF}  {target.name}',
-                                   values=(t('label.calculating'), level_text(target.safety), target.method()), tags=('blocked',))
+                                   values=(t('label.calculating'), level_text(target.safety), target.method(cleaners.to_bin_setting())), tags=('blocked',))
             self.items[iid] = target
         self.update_summary()
         when, data = load_cache('quick')
@@ -579,7 +582,7 @@ class QuickClean(Page):
         tag = target.safety if reason is None or target.safety == cleaners.INFO and measured and measured.size else 'blocked'
         if alert:
             tag = cleaners.COST
-        self.tree.item(self.iid(key), text=f'{mark}{target.name}', values=(size, level, target.method()), tags=(tag,))
+        self.tree.item(self.iid(key), text=f'{mark}{target.name}', values=(size, level, target.method(cleaners.to_bin_setting())), tags=(tag,))
 
     def update_summary(self):
         totals = {}
@@ -763,6 +766,8 @@ class QuickClean(Page):
             return
         excluded = (str(self.app.index_directory),)
         previous_status = self.status.get()
+        self.to_bin = cleaners.to_bin_setting()
+        targets.sort(key=lambda target: target.key != 'recyclebin')  # empty the bin before anything new goes in
 
         def prepare():
             self.events.put(('status', t('quick.preparing_cleanup')))
@@ -771,20 +776,35 @@ class QuickClean(Page):
                 if self.cancel.is_set():
                     return
                 plans.append(cleaners.prepare(target, self.cancel, excluded))
-            self.events.put(('cleanup_plan', (plans, previous_status, [cleanup_card(plan) for plan in plans])))
+            short = cleaners.bin_shortfall(plans) if self.to_bin else ()
+            self.events.put(('cleanup_plan', (plans, previous_status, [cleanup_card(plan) for plan in plans], short)))
 
         if self.run(prepare):
             self.clean_button.state(['disabled'])
             self.measure_button.state(['disabled'])
 
-    def confirm_cleanup(self, plans, previous_status, cards):
+    def confirm_cleanup(self, plans, previous_status, cards, short=()):
         if self.app.closing or not self.frame.winfo_exists():
             return
         if self.busy:
-            self.root.after(10, lambda: self.confirm_cleanup(plans, previous_status, cards))
+            self.root.after(10, lambda: self.confirm_cleanup(plans, previous_status, cards, short))
             return
         self.status.set(previous_status)
         if self.cleanup_blocked():  # a scan or another cleanup started while the plan was being made
+            return
+        if short:  # the Recycle Bin cannot take these: permanent deletion only if the user says so
+            def answer(direct):
+                if direct:
+                    for plan in plans:
+                        plan.direct = plan.target.key in short
+                else:
+                    cleaners.keep_to_bin_room(plans, short)
+                self.confirm_cleanup(plans, previous_status, [
+                    cleanup_card(plan) if plan.target.key in short and not direct else card
+                    for plan, card in zip(plans, cards)])
+            names = '\n'.join(f'{plan.target.name} · {pretty(plan.size)}' for plan in plans if plan.target.key in short)
+            ask_yes(self.root, t('quick.bin_ask_title'), t('quick.bin_ask', names=names), t('quick.bin_ask_action'),
+                    lambda: answer(True), lambda: answer(False))
             return
         if not any(plan.files for plan in plans):
             details = [error for plan in plans for error in plan.errors]
@@ -795,18 +815,25 @@ class QuickClean(Page):
         for plan in plans:
             target = plan.target
             total += plan.size
-            lines.append(f"{target.name} · {t('cleanup.estimated_size', size=pretty(plan.size))} · {target.method()}")
+            lines.append(f"{target.name} · {t('cleanup.estimated_size', size=pretty(plan.size))} · {target.method(self.to_bin and not plan.direct)}")
             lines.extend(f'    {path}' for path, _, _ in plan.roots)
             if plan.recycle_bin is not None:
                 lines.append(f"    {t('quick.recycle_all_volumes')} · {t('cleanup.permanent')}")
             elif plan.files:
-                lines.append(f"    {t('cleanup.permanent')}")
+                lines.append(f"    {t('cleanup.to_recycle' if self.to_bin and not plan.direct else 'cleanup.permanent')}")
             if not plan.files:
                 lines.append(f"    {t('quick.no_planned_items')}")
             lines.extend(f'    {error}' for error in plan.errors[:5])
+        warnings = []
+        if any(plan.files and plan.recycle_bin is None for plan in plans):
+            binned = self.to_bin and any(plan.files and plan.recycle_bin is None and not plan.direct for plan in plans)
+            warnings.append(t('quick.confirm_warning_bin' if binned else 'quick.confirm_warning'))
+        lost = [plan.target.name for plan in plans if plan.files and (plan.recycle_bin is not None or plan.direct)]
+        if lost:
+            warnings.append(t('quick.warning_permanent', names=', '.join(lost)))
         ask(self.root, self.px, t('quick.confirm_title'),
             t('quick.confirm_heading', count=len(plans), size=pretty(total)),
-            lines, t('quick.confirm_warning'), t('quick.confirm_action'), lambda: self.start_cleanup(plans), cards=cards)
+            lines, '\n'.join(warnings), t('quick.confirm_action'), lambda: self.start_cleanup(plans), cards=cards)
 
     def start_cleanup(self, plans):
         if self.app.job or self.app.closing or not self.frame.winfo_exists() or self.cleanup_blocked():
@@ -817,6 +844,7 @@ class QuickClean(Page):
         def task():
             freed_total = 0
             report = []
+            binned = False
             cleanup.begin_space((path for plan in plans for path, _, _ in plan.roots),
                                 all_drives=any(plan.recycle_bin is not None for plan in plans))
             save_cache('quick', {})
@@ -830,12 +858,14 @@ class QuickClean(Page):
                 def progress(path, freed, name=target.name):
                     self.events.put(('cleaned', t('quick.cleaning_progress', name=name, freed=pretty(freed), path=path)))
 
-                freed, _, errors = cleaners.clean(plan, self.cancel, progress, hwnd)
+                freed, _, errors = cleaners.clean(plan, self.cancel, progress, hwnd, to_bin=self.to_bin)
                 cleanup.finish(index, freed, errors, cancelled=self.cancel.is_set())
                 freed_total += freed
                 report.append((target.name, freed, errors))
+                if freed and self.to_bin and not plan.direct and plan.recycle_bin is None:
+                    binned = True
             cleanup.finish_space()
-            self.events.put(('report', (freed_total, report, cleanup)))
+            self.events.put(('report', (freed_total, report, cleanup, binned)))
 
         if self.run(task, cleanup=cleanup):
             self.clean_button.state(['disabled'])
@@ -872,11 +902,13 @@ class QuickClean(Page):
         if self.frame.winfo_exists():
             self.root.after(80, self.poll)
 
-    def show_report(self, freed, report, cleanup):
+    def show_report(self, freed, report, cleanup, binned=False):
         skipped = sum(len(errors) for _, _, errors in report)
         self.status.set(t('quick.report_status', freed=pretty(freed), skipped=skipped))
         lines = [f'{pretty(amount):>12}   {name}' + (t('quick.report_skipped', count=len(errors)) if errors else '')
                  for name, amount, errors in report]
+        if binned:
+            lines.append(t('quick.report_binned'))
         details = [error for _, _, errors in report for error in errors[:5]]
         show_cleanup_report(self.root, self.px, t('quick.report_freed', freed=pretty(freed)), cleanup, lines, details)
 

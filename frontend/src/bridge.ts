@@ -6,6 +6,7 @@ export type BootConfig = {
   locale: string
   version: string
   fastSplash: boolean
+  view: 'app' | 'cleanup'
   strings: Record<string, string>
 }
 
@@ -15,6 +16,7 @@ const DEFAULT_BOOT: BootConfig = {
   locale: 'zh-tw',
   version: '',
   fastSplash: false,
+  view: 'app',
   strings: {
     'app.brand_name': 'TaroDisk',
     'app.tagline': 'RAM and SSDs are so expensive!',
@@ -43,6 +45,7 @@ function readBoot(): BootConfig {
       locale: typeof parsed?.locale === 'string' && parsed.locale ? parsed.locale : DEFAULT_BOOT.locale,
       version: typeof parsed?.version === 'string' ? parsed.version : '',
       fastSplash: Boolean(parsed?.fastSplash),
+      view: parsed?.view === 'cleanup' ? 'cleanup' : 'app',
       strings: {
         ...DEFAULT_BOOT.strings,
         ...(parsed?.strings && typeof parsed.strings === 'object' ? parsed.strings : {}),

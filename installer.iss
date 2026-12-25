@@ -80,6 +80,47 @@ begin
   Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
 end;
 
+// An AI program keeps TaroDiskMCP.exe running, which locks the files being replaced. It holds no unsaved work,
+// so end the copies started from this folder; the AI program starts the new version next time.
+procedure StopMcpServers;
+var
+  Locator, Service, Found, Item: Variant;
+  Index: Integer;
+  Path: String;
+begin
+  try
+    Locator := CreateOleObject('WbemScripting.SWbemLocator');
+    Service := Locator.ConnectServer('.', 'root\cimv2');
+    Found := Service.ExecQuery('SELECT * FROM Win32_Process WHERE Name = "TaroDiskMCP.exe"');
+    for Index := 0 to Found.Count - 1 do
+    begin
+      Item := Found.ItemIndex(Index);
+      if not VarIsNull(Item.ExecutablePath) then
+      begin
+        Path := Item.ExecutablePath;
+        if CompareText(Path, ExpandConstant('{app}\TaroDiskMCP.exe')) = 0 then
+          Item.Terminate(0);
+      end;
+    end;
+    if Found.Count > 0 then
+      Sleep(500);
+  except
+    Log('Could not stop TaroDiskMCP: ' + GetExceptionMessage);
+  end;
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  StopMcpServers;
+  Result := '';
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usUninstall then
+    StopMcpServers;
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then
