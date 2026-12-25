@@ -1531,6 +1531,13 @@ class App:
         """Remove a scan the user did not keep; one already saved in last-scan.json stays."""
         return scanstore.discard_database(self.index_directory, path)
 
+    def _retire(self, paths=()):
+        """Remove scans that newer ones replaced. One still being read is tried again at the next call."""
+        waiting = {*getattr(self, 'retired_scans', ()), *paths}
+        active = set(self._active_db_list())
+        self.retired_scans = {path for path in waiting
+                              if path in active or not self._discard(path) and path.is_file()}
+
     @property
     def result_db(self):
         return self.preview_db if self.job == 'scan' else self.db
@@ -1799,8 +1806,9 @@ class App:
 
             def task():
                 if keep_db:
-                    for old_path in scanstore.migrate_legacy(self.index_directory, cancel=self.cancel):
-                        remove_database(old_path)
+                    # The window still shows the old scan; finish_scan removes it.
+                    self.retired_scans = {*getattr(self, 'retired_scans', ()),
+                                          *scanstore.migrate_legacy(self.index_directory, cancel=self.cancel)}
                 count, total, skipped, scan_info = engine.scan_to_file(
                     dest, roots, self.cancel, self.report, (self.index_directory,),
                     fast=fast, stage=stage, conflict_trace=log_conflict, phase=phase,
@@ -2086,6 +2094,8 @@ class App:
                         self._discard(leftover)
                 self.pending_database = None
                 self.pending_databases = []
+            if event == 'done' and len(value) > 6:  # stopped or not: these were replaced by saved scans
+                self._retire(value[6].get('retired') or ())
         elif job == 'compare' and event == 'done':
             self.dupe_summary = value[:4]
             self.dupe_issues = value[4]
@@ -2249,10 +2259,7 @@ class App:
         self.session_scan = None if persist else db_paths[0]
         if persist:
             self.last_loaded_updated_ns = registry['updated_ns']
-            still_referenced = scanstore.referenced_databases(self.index_directory)
-            for old_path in [*retired, *old_active]:
-                if old_path.name not in still_referenced and old_path not in db_paths:
-                    remove_database(old_path)
+            self._retire([*retired, *old_active])
 
         self.start_summary(db_paths)
         self.count, self.total, self.skipped = count, total, skipped
@@ -2363,12 +2370,8 @@ class App:
             summary += ' · ' + t('settings.session_mode_badge')
         self.status.set(summary)
         if persist:
-            if retired:
-                for old_path in retired:
-                    if old_path.name != database.name:
-                        remove_database(old_path)
-            elif previous and previous['database'] != database.name:
-                remove_database(self.index_directory / previous['database'])
+            # _retire never removes a scan in last-scan.json: those of the drives stay beside a custom one.
+            self._retire([*retired, *([self.index_directory / previous['database']] if previous else [])])
             if self._auto_baseline_enabled():
                 self.schedule_auto_baseline(database, captured)
             if self.mode == 'growth':
@@ -2425,6 +2428,9 @@ class App:
         active = self._active_db_list()
         if not active:
             return
+        if len(active) > scanstore.MAX_ATTACHED_DBS and self.db is not None:
+            self.db.close()  # it shows a combined copy of some drives, made before this change
+            self.db = self._open_workspace()
         to_drop = affected if affected else active
         for db_path in to_drop:
             try:
@@ -2485,10 +2491,7 @@ class App:
         self.last_loaded_updated_ns = registry['updated_ns']
 
         if is_external:
-            still_referenced = scanstore.referenced_databases(self.index_directory)
-            for old_path in old_paths:
-                if old_path.name not in still_referenced and old_path not in db_paths:
-                    remove_database(old_path)
+            self._retire(old_paths)
 
         self.start_summary(db_paths)
         self.count = sum(entry['count'] for _, entry, _ in entries)
@@ -2588,7 +2591,8 @@ class App:
         """Delete scans left behind by a crash or a forced close, off the window's thread."""
         keep = scanstore.referenced_databases(self.index_directory)
         directory = self.index_directory
-        threading.Thread(target=lambda: sweep_leftover_scans(directory, keep), daemon=True).start()
+        if keep or not (directory / 'last-scan.json').is_file():  # unreadable: any scan could be the saved one
+            threading.Thread(target=lambda: sweep_leftover_scans(directory, keep), daemon=True).start()
         self.upgrade_old_baselines()
 
     def upgrade_old_baselines(self):
@@ -2749,6 +2753,8 @@ class App:
         ):
             if database is not None:
                 self._discard(database)
+        self.database, self.active_databases = None, []
+        self._retire()
         self._set_analysis_database()
         if not self._keep_scan_db_enabled():
             import mcp_helper

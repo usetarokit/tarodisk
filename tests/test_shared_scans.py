@@ -254,6 +254,25 @@ class WindowTests(SharedScanCase):
             dialogs.question.call_args.kwargs['on_no']()
         self.assertFalse(any(path.exists() for path in half))
 
+    def test_replaced_scans_go_even_when_the_scan_was_stopped_or_they_were_in_use(self):
+        old, _ = self.drive(C)
+        unused, _ = self.drive(D)
+        registry, paths = self.publish(C, D)
+        state = self.window([old], registry)
+        reader = sqlite3.connect(old)
+        reader.execute('SELECT count(*) FROM files_raw').fetchone()
+        state._retire([old, unused, *paths.values()])
+        self.assertTrue(old.is_file() and all(path.is_file() for path in paths.values()))
+        self.assertFalse(unused.exists())
+        state.active_databases, state.database = list(paths.values()), paths[C]
+        state.db.close()
+        state._retire()
+        self.assertTrue(old.is_file(), 'still read by somebody')
+        reader.close()
+        state._retire()
+        self.assertFalse(old.exists())
+        self.assertTrue(all(path.is_file() for path in paths.values()))
+
     def test_duplicates_are_listed_when_scans_are_not_kept(self):
         made = [self.drive(root)[0] for root in (C, D)]
         state = self.window()
@@ -284,6 +303,18 @@ class WindowTests(SharedScanCase):
         again.restore_scan()
         self.assertEqual(again.dupe_summary[1], 1)
         self.assertEqual(again.scan_scope, folder)
+
+    def test_a_custom_scan_keeps_the_saved_drives(self):
+        registry, paths = self.publish(C, D)
+        state = self.window(list(paths.values()), registry)
+        folder = 'N:\\photos'
+        for _ in range(2):  # the first one has no earlier custom scan to replace
+            path = self.data / scanstore.make_db_name(folder)
+            _make_drive_db(path, folder, [(folder, 'p.jpg', 7)], slot=0)
+            state.pending_scope = ('custom', folder)
+            state.finish_scan(path, (1, 7, 0, False, folder, {}))
+            self.assertTrue(all(kept.is_file() for kept in paths.values()))
+        self.assertEqual(len(list(self.data.glob('scan-custom-*.sqlite'))), 1)
 
     def test_the_time_shown_is_the_oldest_drive(self):
         _, old = self.drive(C)
@@ -417,6 +448,18 @@ class McpTests(SharedScanCase):
         self.assertEqual((paths, summary['scanned']), ([path], 'N:\\photos'))
         self.scan(C)
         self.assertEqual(mcp_server.newest_scan()[1]['scanned'], [C])
+
+    def test_a_custom_scan_does_not_hide_the_drives_from_a_question_about_them(self):
+        self.publish(C, D)
+        self.custom()
+        self.assertEqual(mcp_server.newest_scan()[1]['other_scans']['scanned'], [[C, D]])
+        for folder, files in ((C, 1), ('D:', 1), ('N:\\photos', 1)):
+            self.assertEqual(mcp_server.find_files(folder=folder)['matching_files'], files, folder)
+
+    def test_every_drive_an_ai_program_scans_first_is_shown(self):
+        self.scan(C, D)
+        self.assertEqual([root for root, _, _ in scanstore.active_entries(self.data)], [C, D])
+        self.assertEqual(scanstore.read_registry(self.data)['active_scope'], 'all')
 
     def test_a_failed_scan_leaves_no_file(self):
         self.publish(C)

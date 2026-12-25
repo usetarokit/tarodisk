@@ -624,7 +624,7 @@ def publish_drives(directory, drive_entries, *, active_scope=None, active_roots=
             drives = {}
             custom = None
             prev_updated = current['updated_ns']
-            cur_scope = None
+            cur_scope = current['active_scope']
             cur_roots = []
             legacy_db = current['legacy'].get('database')
             if legacy_db:
@@ -654,10 +654,9 @@ def publish_drives(directory, drive_entries, *, active_scope=None, active_roots=
 
         if active_scope is not None:
             scope = active_scope
-        elif cur_scope in (None, '') or (cur_scope == 'custom' and custom is None):
-            scope = 'all' if len(drives) > 1 else next(iter(drives), 'all')
-        elif is_drive_root(cur_scope) and canon_root(cur_scope) not in drives:
-            scope = 'all'
+        elif (cur_scope in (None, '') or (cur_scope == 'custom' and custom is None)
+              or (is_drive_root(cur_scope) and canon_root(cur_scope) not in drives)):
+            scope = 'all'  # nobody chose a drive: the next ones an AI program scans must show up too
         else:
             scope = cur_scope
 
@@ -846,7 +845,7 @@ def migrate_legacy(directory, *, replacing=None, cancel=None):
                 return []
             if len(roots) == 1 and replacing and canon_root(replacing) == canon_root(roots[0][1]):
                 return []
-            if shutil.disk_usage(directory).free < source.stat().st_size * 2:
+            if shutil.disk_usage(directory).free < source.stat().st_size * 1.5:
                 return []
             entries = {}
             for root_id, path, size, count in roots:

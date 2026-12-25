@@ -173,8 +173,16 @@ def fixed_drives():
     return [root for root, fixed in windows.drives() if fixed]
 
 
-def newest_scan():
-    """(database paths list, summary, time in ns) of the newest finished scan, from shared drive DBs or mcp/."""
+def covers(scanned, path):
+    """True when a scan of these folders contains path. Old scans of several drives name them in one text."""
+    roots = scanned if isinstance(scanned, list) else [scanned, *str(scanned).split(', ')]
+    return any(root and cleaners.within(path, root) for root in roots)
+
+
+def newest_scan(about=None):
+    """(database paths list, summary, time in ns) of the newest finished scan, from shared drive DBs or mcp/.
+
+    about: a path in question. A newer scan of some other folder says nothing about it."""
     import scanstore
     candidates = []
 
@@ -252,7 +260,10 @@ def newest_scan():
 
     if not candidates:
         raise ToolError('There is no scan yet. Call scan first.')
-    _, stamp, db_paths, summary = max(candidates, key=lambda entry: entry[0])
+    fitting = [entry for entry in candidates if about and covers(entry[3]['scanned'], about)] or candidates
+    _, stamp, db_paths, summary = max(fitting, key=lambda entry: entry[0])
+    if others := [entry[3]['scanned'] for entry in candidates if entry[3] is not summary]:
+        summary['other_scans'] = {'scanned': others, 'use': 'Give a folder or path inside one to ask about it.'}
     return db_paths, summary, stamp
 
 
@@ -261,7 +272,7 @@ def open_scan(own_sql=False, about=None):
 
     own_sql: the AI writes the queries. about: the path in question, for the age of its own drive."""
     import scanstore
-    db_paths, summary, _ = newest_scan()
+    db_paths, summary, _ = newest_scan(about)
     try:
         import engine
         connection = scanstore.open_view(db_paths, readonly=True, timeout=10.0)
