@@ -1,0 +1,16 @@
+{
+  "name": "usetarokit",
+  "owner": {
+    "name": "TaroKit"
+  },
+  "plugins": [
+    {
+      "name": "tarodisk",
+      "source": "./",
+      "description": "Windows disk space analyzer and cleanup for AI agents. Find duplicates, large files and caches."
+    }
+  ],
+  "metadata": {
+    "description": "TaroKit tools for Windows disk analysis and cleanup."
+  }
+}

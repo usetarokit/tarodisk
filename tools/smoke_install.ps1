@@ -63,6 +63,8 @@ if ((Get-FileHash -LiteralPath $app).Hash -ne (Get-FileHash -LiteralPath (Join-P
     throw 'The installer did not update the executable in the original install location.'
 }
 Invoke-Package $app @('--smoke-test')
+python tools/smoke_mcp.py
+if ($LASTEXITCODE -ne 0) { throw 'Installed MCP bridge failed.' }
 $wv2Keys = @(
     'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
     'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',

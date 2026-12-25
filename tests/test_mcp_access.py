@@ -300,7 +300,7 @@ class InsightTests(Isolated):
     def test_a_worktree_is_finished_only_when_nothing_would_be_lost(self):
         def git(folder, *arguments):
             subprocess.run(['git', '-c', 'user.name=t', '-c', 'user.email=t@example.com', '-C', str(folder), *arguments],
-                           check=True, capture_output=True)
+                           check=True, capture_output=True, env=dict(os.environ))
         main = self.data / 'repo'
         main.mkdir()
         git(main, 'init')

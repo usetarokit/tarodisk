@@ -1,0 +1,48 @@
+{
+  "name": "tarodisk-mcp",
+  "version": "0.3.11",
+  "description": "Windows disk space analyzer and cleanup for AI agents. Find duplicates, large files and caches.",
+  "mcpName": "io.github.usetarokit/tarodisk",
+  "author": "TaroKit",
+  "license": "GPL-3.0-only",
+  "homepage": "https://tarokit.com/en/tarodisk/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/usetarokit/tarodisk.git",
+    "directory": "mcp"
+  },
+  "bugs": {
+    "url": "https://github.com/usetarokit/tarodisk/issues"
+  },
+  "bin": {
+    "tarodisk-mcp": "index.js"
+  },
+  "files": [
+    "index.js"
+  ],
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "windows",
+    "disk-space",
+    "disk-cleanup",
+    "disk-cleaner",
+    "storage-analyzer",
+    "duplicate-files",
+    "claude-code",
+    "codex",
+    "cursor",
+    "comfyui",
+    "node_modules"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

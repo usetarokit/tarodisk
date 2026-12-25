@@ -19,37 +19,9 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 NAME = 'io.github.usetarokit/tarodisk'
 REPOSITORY = 'https://github.com/usetarokit/tarodisk'
-SUMMARY = 'See what fills a Windows PC and clean it safely. Nothing is removed until the user confirms.'  # 100 at most
-
-LAUNCHER = r'''// Starts the MCP server of the TaroDisk installed on this PC.
-const { spawn, spawnSync } = require('node:child_process')
-const { existsSync } = require('node:fs')
-const { join } = require('node:path')
-
-const KEY = 'Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\{8E7B4F2A-6C3D-4F1E-9A5B-2D8C1E7F4A90}_is1'
-const reg = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
-
-function installed() {
-  for (const hive of ['HKCU', 'HKLM']) {
-    // Code page 65001 keeps folder names that are not English readable.
-    const found = spawnSync(process.env.ComSpec || 'cmd.exe',
-      ['/d', '/s', '/c', `"chcp 65001>nul & "${reg}" query "${hive}\\${KEY}" /v InstallLocation"`],
-      { encoding: 'utf8', windowsHide: true, windowsVerbatimArguments: true })
-    const folder = /InstallLocation\s+REG_SZ\s+(.+)/.exec(found.stdout || '')
-    const program = folder && join(folder[1].trim(), 'TaroDiskMCP.exe')
-    if (program && existsSync(program)) return program
-  }
-}
-
-const program = installed()
-if (!program) {
-  console.error('TaroDisk 0.3.11 or later is not installed. Get it from https://tarokit.com/en/tarodisk/')
-  process.exit(1)
-}
-const server = spawn(program, [], { stdio: 'inherit', windowsHide: true })
-server.on('error', (error) => { console.error(String(error)); process.exit(1) })
-server.on('exit', (code) => process.exit(code ?? 1))
-'''
+PACKAGE = json.loads((ROOT / 'mcp/package.json').read_text(encoding='utf-8'))
+SUMMARY = PACKAGE['description']
+LAUNCHER = (ROOT / 'mcp/index.js').read_text(encoding='utf-8')
 
 
 def app_version():
@@ -75,6 +47,8 @@ def manifest(version):
 def build(folder):
     folder.mkdir(parents=True, exist_ok=True)
     version = app_version()
+    if tuple(map(int, version.split('.'))) < (0, 3, 11) or PACKAGE['mcpName'] != NAME:
+        raise ValueError('Incompatible TaroDisk release or npm mcpName')
     bundle = folder / f'tarodisk-mcp-{version}.mcpb'
     with zipfile.ZipFile(bundle, 'w', zipfile.ZIP_DEFLATED) as archive:
         for name, text in (('manifest.json', json.dumps(manifest(version), ensure_ascii=False, indent=2)),
@@ -89,6 +63,10 @@ def build(folder):
                       'fileSha256': hashlib.sha256(bundle.read_bytes()).hexdigest(), 'transport': {'type': 'stdio'}}]}
     server = folder / 'server.json'
     server.write_text(json.dumps(listing, indent=2) + '\n', encoding='utf-8', newline='\n')
+    # Only submit this alternative after publishing the npm tarball.
+    listing['packages'].insert(0, {'registryType': 'npm', 'identifier': PACKAGE['name'],
+                                   'version': PACKAGE['version'], 'transport': {'type': 'stdio'}})
+    (folder / 'server-npm.json').write_text(json.dumps(listing, indent=2) + '\n', encoding='utf-8', newline='\n')
     return bundle, server
 
 

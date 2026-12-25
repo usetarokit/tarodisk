@@ -12,6 +12,8 @@ Find out what fills your Windows drive and what it would take to recover the spa
 
 ### 🤖 Let your AI clean your drive: MCP + Skill built in
 
+[Claude Code plugin, Claude Desktop extension and MCP clients](mcp/README.md) · [Windows setup](docs/ai-setup.md)
+
 Your AI reads the caches, projects and AI models TaroDisk has already sorted out, digs deeper, checks its own picks and proposes a plan. **No file is touched until you press Start Cleaning.**
 
 **One-step setup:** copy this line with the button on the right and paste it into Claude Code, Codex or another AI that can use your PC. It installs everything itself.
@@ -52,14 +54,14 @@ Then restart your AI program.
 
 The app opens on a dashboard: free space on each fixed drive, caches that are safe to delete or need a decision, long-unused project artifacts, duplicate results, the space used by games, AI models and project artifacts, up to three suggested next steps, and the last cleanup and drive scan. It shows the latest saved results with their time, marks results from a stopped run as partial, and shows “—” instead of zero when something has not been calculated. On a fresh profile the Vue dashboard estimates cache size in the background. It reuses saved results on subsequent launches. The dashboard refresh button updates caches, projects, AI models and games. Use Start Scan on a drive card for a disk scan. Neither action deletes files. [Drive health](docs/drive-health.md) reads Windows status and available SMART counters once per session or on request. The optional administrator setting requests Windows authorization at the next launch. Cancelling opens the app with standard permissions. After two or more complete scans of the same scope, it also charts total size over time and lists the folders that grew most.
 
-### Install v0.3.10
+### Install v0.3.11
 
-Download the installer or portable ZIP from [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.10), then choose a method below. Both packaged editions include the runtime and support x64-compatible Windows 10 and 11.
+Download the installer or portable ZIP from [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.11), then choose a method below. Both packaged editions include the runtime and support x64-compatible Windows 10 and 11.
 
 | Edition | Getting started |
 | --- | --- |
-| Installer | Double-click `TaroKit-DiskInspector-Setup-0.3.10.exe`, complete the wizard, then open **TaroDisk** from Start (v0.3.10 binaries still carry the `TaroKit Disk Inspector` filename). |
-| Portable | Extract all of `TaroKit-DiskInspector-Portable-0.3.10.zip` together. Run `TaroKitDiskInspector.exe` inside the extracted folder. |
+| Installer | Double-click `TaroKit-DiskInspector-Setup-0.3.11.exe`, complete the wizard, then open **TaroDisk** from Start (v0.3.11 binaries still carry the `TaroKit Disk Inspector` filename). |
+| Portable | Extract all of `TaroKit-DiskInspector-Portable-0.3.11.zip` together. Run `TaroKitDiskInspector.exe` inside the extracted folder. |
 | Source | Install Windows Python 3.12 with Tk, Node.js 22 and WebView2. Run `py -3.12 -m pip install pywebview==6.2.1 blake3`, `npm --prefix frontend ci` and `npm --prefix frontend run build`. From the folder containing `app.py`, run `py -3.12 app.py` or double-click `Start Disk Inspector.cmd`. |
 
 > **Updating from v0.3.4 or earlier:** download and run the new installer once; your settings and results in `%LOCALAPPDATA%\TaroKit\DiskInspector` are kept. From v0.3.5 on, the installed edition offers **Update now** in the app. The new interface uses Microsoft Edge WebView2, which Windows 11 includes and Windows 10 gets with Edge; without it TaroDisk opens its original interface.
@@ -69,7 +71,7 @@ Download the installer or portable ZIP from [GitHub Releases](https://github.com
 **Install from PowerShell.** Open PowerShell in the folder containing the installer and run the command below. It waits for silent installation to finish. Open the app from Start afterward.
 
 ```powershell
-Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.10.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
+Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.11.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
 ```
 
 ### Windows protected your PC
@@ -253,14 +255,14 @@ Copy-Item "$taro\_internal\skills\tarodisk" $skills -Recurse -Force
 
 程式開啟後先進入儀表板：各固定磁碟剩餘空間、可刪除與看情況的快取、久未使用的專案產物、重複檔案結果、遊戲／AI 模型／專案產物的佔用量、最多三條建議下一步，以及上次清理與磁碟掃描紀錄。數字取自各頁最近一次的結果並標示時間；中途停止的結果會標為「部分結果」，尚未計算的項目顯示「—」而不是 0。全新使用 Vue 儀表板時會在背景估算快取，之後優先使用已存結果。右上角可重新整理快取、專案、AI 與遊戲。整碟分析請在磁碟卡片按「開始掃描」。這些操作都不會刪除檔案。[硬碟健康](docs/drive-health.md) 會在背景讀取 Windows 狀態及可用的 SMART 資訊，也能手動更新。設定可選擇下次啟動時要求系統管理員授權，取消後以一般權限開啟。同一掃描範圍完成兩次以上的掃描後，還會顯示總容量趨勢和增加最多的資料夾。
 
-### 安裝 v0.3.10
+### 安裝 v0.3.11
 
-從 [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.10) 下載安裝版或可攜版，適用於相容 x64 的 Windows 10／11。安裝版與可攜版均內含 Python。
+從 [GitHub Releases](https://github.com/usetarokit/tarodisk/releases/tag/v0.3.11) 下載安裝版或可攜版，適用於相容 x64 的 Windows 10／11。安裝版與可攜版均內含 Python。
 
 | 方式 | 操作 |
 | --- | --- |
-| 安裝版 | 雙擊 `TaroKit-DiskInspector-Setup-0.3.10.exe`，依精靈完成安裝，再從開始功能表開啟 **TaroDisk**（v0.3.10 安裝檔與執行檔仍沿用原檔名）。 |
-| 可攜版 | 將 `TaroKit-DiskInspector-Portable-0.3.10.zip` 完整解壓縮到同一資料夾，執行其中的 `TaroKitDiskInspector.exe`。 |
+| 安裝版 | 雙擊 `TaroKit-DiskInspector-Setup-0.3.11.exe`，依精靈完成安裝，再從開始功能表開啟 **TaroDisk**（v0.3.11 安裝檔與執行檔仍沿用原檔名）。 |
+| 可攜版 | 將 `TaroKit-DiskInspector-Portable-0.3.11.zip` 完整解壓縮到同一資料夾，執行其中的 `TaroKitDiskInspector.exe`。 |
 | 原始碼 | 安裝含 Tk 的 Python 3.12、Node.js 22 和 WebView2。先依序執行 `py -3.12 -m pip install pywebview==6.2.1 blake3`、`npm --prefix frontend ci`、`npm --prefix frontend run build`。在含有 `app.py` 的資料夾執行 `py -3.12 app.py` 或雙擊 `Start Disk Inspector.cmd`。 |
 
 > **從 v0.3.4 或更早版本更新：** 請下載新版安裝檔執行一次，`%LOCALAPPDATA%\TaroKit\DiskInspector` 內的設定與結果都會保留。從 v0.3.5 起，安裝版可在程式內按「立即更新」。新介面使用 Microsoft Edge WebView2：Windows 11 內建，Windows 10 安裝 Edge 時也會一併安裝；沒有 WebView2 時會改開傳統介面。
@@ -270,7 +272,7 @@ Copy-Item "$taro\_internal\skills\tarodisk" $skills -Recurse -Force
 **PowerShell 靜默安裝。** 在安裝檔所在的資料夾開啟 PowerShell 並執行以下指令。安裝完成後，從開始功能表開啟程式。
 
 ```powershell
-Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.10.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
+Start-Process -Wait -FilePath ".\TaroKit-DiskInspector-Setup-0.3.11.exe" -ArgumentList "/VERYSILENT","/NORESTART","/SP-"
 ```
 
 ### Windows 已保護您的電腦
