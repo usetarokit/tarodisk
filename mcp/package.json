@@ -2,7 +2,7 @@
   "name": "tarodisk-mcp",
   "version": "0.3.11",
   "description": "Windows disk space analyzer and cleanup for AI agents. Find duplicates, large files and caches.",
-  "mcpName": "io.github.usetarokit/tarodisk",
+  "mcpName": "io.github.usetarokit/tarodisk-cleanup-windows",
   "author": "TaroKit",
   "license": "GPL-3.0-only",
   "homepage": "https://tarokit.com/en/tarodisk/",

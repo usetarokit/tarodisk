@@ -27,7 +27,7 @@ jobs:
           bundle="tarodisk-mcp-$VERSION.mcpb"
           curl -fsSL --retry 3 "$base/$bundle" -o "$bundle"
           jq -e --arg v "$VERSION" --arg url "$base/$bundle" --arg sha "$(sha256sum "$bundle" | cut -d' ' -f1)" '
-            .name == "io.github.usetarokit/tarodisk" and .version == $v and
+            .name == "io.github.usetarokit/tarodisk-cleanup-windows" and .version == $v and
             any(.packages[]; .registryType == "mcpb" and .identifier == $url and .fileSha256 == $sha)
           ' server.json
       - name: Validate and publish with GitHub OIDC

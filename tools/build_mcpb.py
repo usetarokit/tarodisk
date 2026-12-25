@@ -17,7 +17,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
-NAME = 'io.github.usetarokit/tarodisk'
+NAME = 'io.github.usetarokit/tarodisk-cleanup-windows'
 REPOSITORY = 'https://github.com/usetarokit/tarodisk'
 PACKAGE = json.loads((ROOT / 'mcp/package.json').read_text(encoding='utf-8'))
 SUMMARY = PACKAGE['description']

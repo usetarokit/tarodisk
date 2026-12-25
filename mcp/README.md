@@ -10,7 +10,11 @@ Choose one connection per client. Restart the client after setup.
 
 ### Claude Code plugin with the TaroDisk skill
 
-With Node.js 18 or later on Windows, run these commands in Claude Code.
+With Node.js 18+ on Windows, paste this into recent Claude Code sessions.
+
+    /plugin install tarodisk --marketplace usetarokit/tarodisk
+
+If your version does not recognize --marketplace, use these two commands in Claude Code.
 
     /plugin marketplace add usetarokit/tarodisk
     /plugin install tarodisk@usetarokit
@@ -21,7 +25,7 @@ Open the tarodisk-mcp-*.mcpb attachment from the [GitHub release](https://github
 
 ### npm clients
 
-Check that the [official registry listing](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.usetarokit%2Ftarodisk) includes tarodisk-mcp@0.3.11 before running npm commands. If it lists only MCPB, use the plugin or desktop settings above. Use Node.js 18+ with the pinned version below. In PowerShell for Codex run
+Check that the [official registry listing](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.usetarokit%2Ftarodisk-cleanup-windows) includes tarodisk-mcp@0.3.11 before running npm commands. If it lists only MCPB, use the plugin or desktop settings above. Use Node.js 18+ with the pinned version below. In PowerShell for Codex run
 
     codex mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.11
 
@@ -33,6 +37,13 @@ For an MCP client that reads JSON, add this server under mcpServers (servers in 
         "args": ["/d", "/c", "npx", "-y", "tarodisk-mcp@0.3.11"]
       }
     }
+
+### Antigravity and Grok Build
+
+Use one of these on the Windows PC running TaroDisk. Antigravity App and CLI use the shared config in ~/.gemini/config/mcp_config.json. Grok Bot runs stdio tools on its cloud computer and cannot reach this local drive through that connection.
+
+    agy mcp add tarodisk cmd.exe /d /c npx -y tarodisk-mcp@0.3.11
+    grok mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.11
 
 ## Try it
 
