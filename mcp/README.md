@@ -25,7 +25,7 @@ Open the tarodisk-mcp-*.mcpb attachment from the [GitHub release](https://github
 
 ### npm clients
 
-Check that the [official registry listing](https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.usetarokit%2Ftarodisk-cleanup-windows) includes tarodisk-mcp@0.3.11 before running npm commands. If it lists only MCPB, use the plugin or desktop settings above. Use Node.js 18+ with the pinned version below. In PowerShell for Codex run
+The [npm launcher](https://www.npmjs.com/package/tarodisk-mcp/v/0.3.11) is available independently of the MCP Registry. Use Node.js 18+ with the pinned version below. In PowerShell for Codex run
 
     codex mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.11
 

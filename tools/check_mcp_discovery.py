@@ -54,6 +54,8 @@ def audit(version, npm_version, keywords):
     base = f'{GITHUB}/releases/download/v{version}'
     bundle_url = f'{base}/{asset}'
     hashes = {}
+    npm_links = {'github': False, 'registry': False}
+    glama_state = {'deployment': 'unknown'}
 
     def bundle(data):
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
@@ -79,9 +81,17 @@ def audit(version, npm_version, keywords):
             if package['registryType'] == 'mcpb' and package['identifier'] == bundle_url:
                 if package['transport']['type'] == 'stdio':
                     hashes[origin] = package['fileSha256'].lower()
-        return origin in hashes and any(
+        npm_links[origin] = any(
             p['registryType'] == 'npm' and p['identifier'] == NPM and p['version'] == npm_version
             and p['transport']['type'] == 'stdio' for p in packages)
+        return origin in hashes
+
+    def glama(data):
+        if GITHUB.encode() not in data or b'TaroDisk' not in data:
+            return False
+        if b'does not currently have a deployable release' in data.lower():
+            glama_state['deployment'] = 'unavailable'
+        return True
 
     def registry(data):
         entry = json.loads(data)
@@ -96,7 +106,7 @@ def audit(version, npm_version, keywords):
 
     jobs = {
         'npm': (f'https://registry.npmjs.org/{NPM}/{npm_version}', npm),
-        'npm_search': (f'https://registry.npmjs.org/-/v1/search?text={NPM}&size=100', npm_search),
+        'npm_search': (f'https://registry.npmjs.org/-/v1/search?text=tarodisk&size=100', npm_search),
         'mcpb': (bundle_url, bundle),
         'github_listing': (f'{base}/server.json', lambda data: listing(json.loads(data), 'github')),
         'registry': (f'{REGISTRY}/{quote(NAME, safe="")}/versions/{version}', registry),
@@ -108,18 +118,24 @@ def audit(version, npm_version, keywords):
         'mcpcentral': (f'https://mcpcentral.io/servers/{NAME}',
                        lambda data: NAME.encode() in data and GITHUB.encode() in data),
         'glama': ('https://glama.ai/mcp/servers/usetarokit/tarodisk',
-                  lambda data: GITHUB.encode() in data and b'TaroDisk' in data),
+                  glama),
     }
     with ThreadPoolExecutor(max_workers=6) as pool:
         tasks = {key: pool.submit(check, *args) for key, args in (jobs | external).items()}
         results = {key: task.result() for key, task in tasks.items()}
     digest_ok = len(hashes) == 3 and len(set(hashes.values())) == 1
-    core_ok = digest_ok and all(results[key]['status'] == 'verified' for key in jobs)
+    results['glama'].update(glama_state)
+    core_ok = digest_ok and all(results[key]['status'] == 'verified'
+                                for key in ('npm', 'mcpb', 'github_listing', 'registry'))
+    search_ok = all(results[key]['status'] == 'verified' for key in jobs
+                    if key == 'npm_search' or key.startswith('search/'))
     third_party = {key: results[key] for key in external}
     return {
         'utc': datetime.now(timezone.utc).isoformat(), 'name': NAME, 'version': version,
         'npm_version': npm_version, 'checks': {key: results[key] for key in jobs},
         'sha256': hashes, 'sha256_verified': digest_ok, 'publication_verified': core_ok,
+        'search_verified': search_ok, 'npm_links': npm_links,
+        'distribution_verified': core_ok and all(npm_links.values()),
         'directory_probes': third_party,
         'directory_probes_verified': all(row['status'] == 'verified' for row in third_party.values()),
     }
@@ -127,7 +143,11 @@ def audit(version, npm_version, keywords):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--version', default=PACKAGE['version'])
+    if __package__:
+        from .build_mcpb import app_version
+    else:
+        from build_mcpb import app_version
+    parser.add_argument('--version', default=app_version())
     parser.add_argument('--npm-version', default=PACKAGE['version'])
     parser.add_argument('--keyword', action='append')
     parser.add_argument('--require-directories', action='store_true')
@@ -136,7 +156,7 @@ def main():
         parser.error('version')
     report = audit(args.version, args.npm_version, args.keyword or ['tarodisk', 'disk', 'cleanup', 'windows'])
     print(json.dumps(report, indent=2))
-    if not report['publication_verified']:
+    if not report['distribution_verified'] or not report['search_verified']:
         return 1
     return 2 if args.require_directories and not report['directory_probes_verified'] else 0
 

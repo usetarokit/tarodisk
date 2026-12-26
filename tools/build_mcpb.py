@@ -61,12 +61,12 @@ def build(folder):
         'websiteUrl': 'https://tarokit.com/en/tarodisk/', 'repository': {'url': REPOSITORY, 'source': 'github'},
         'packages': [{'registryType': 'mcpb', 'identifier': f'{REPOSITORY}/releases/download/v{version}/{bundle.name}',
                       'fileSha256': hashlib.sha256(bundle.read_bytes()).hexdigest(), 'transport': {'type': 'stdio'}}]}
+    fallback = folder / 'server-mcpb.json'
+    fallback.write_text(json.dumps(listing, indent=2) + '\n', encoding='utf-8', newline='\n')
+    listing['packages'].append({'registryType': 'npm', 'identifier': PACKAGE['name'],
+                                'version': PACKAGE['version'], 'transport': {'type': 'stdio'}})
     server = folder / 'server.json'
     server.write_text(json.dumps(listing, indent=2) + '\n', encoding='utf-8', newline='\n')
-    # Only submit this alternative after publishing the npm tarball.
-    listing['packages'].insert(0, {'registryType': 'npm', 'identifier': PACKAGE['name'],
-                                   'version': PACKAGE['version'], 'transport': {'type': 'stdio'}})
-    (folder / 'server-npm.json').write_text(json.dumps(listing, indent=2) + '\n', encoding='utf-8', newline='\n')
     return bundle, server
 
 

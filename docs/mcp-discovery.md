@@ -27,7 +27,7 @@ TaroDisk helps Windows users investigate a full drive from their AI assistant. C
 
 1. Verify the Windows build and installed launcher. Assemble the Setup EXE, portable ZIP, checksums, signed update JSON and extension for the same release. The signing key stays on the release PC.
 2. Check npm ownership with `npm whoami`, inspect `npm pack --dry-run` under `mcp/`, then publish the reviewed tarball as public. The account owner may need browser verification. Confirm the package's `mcpName` matches the Registry ID exactly. [npm publishing](https://docs.npmjs.com/creating-and-publishing-unscoped-public-packages/)
-3. With both npm and MCPB available, attach the generated **server-npm.json as server.json** to the GitHub release. The MCPB-only server.json lacks the npm entry. Verify the download URL and SHA-256 against the actual public bytes. [Registry package requirements](https://modelcontextprotocol.io/registry/package-types)
+3. With both npm and MCPB available, attach the generated **server.json** to the GitHub release. Keep server-mcpb.json for manual MCPB-only recovery. The automated publication requires both packages. Verify the download URL and SHA-256 against the actual public bytes. [Registry package requirements](https://modelcontextprotocol.io/registry/package-types)
 4. Run the repository's **Publish TaroDisk MCP metadata** workflow on master with the published desktop version. It uses GitHub OIDC for this namespace. Check the public record before declaring success. Previously published versions cannot be edited in place. [GitHub OIDC](https://modelcontextprotocol.io/registry/github-actions) · [Registry versioning](https://modelcontextprotocol.io/registry/versioning)
 5. Check both keyword search and downstream directories. Publication, indexing and downloads are separate observations. None measures unique desktop users.
 
@@ -40,11 +40,14 @@ py -3.12 tools/check_mcp_discovery.py --version 0.3.11
 py -3.12 tools/check_mcp_discovery.py --require-directories
 ```
 
-The default version is read from `mcp/package.json`. Pass `--npm-version` if the launcher has its own version. Repeat `--keyword` to replace the four default Registry queries. The checker verifies the active record, the two package entries, the public npm package, the npm search result, the extension manifest and matching GitHub, Registry and downloaded SHA-256 values. It checks the first 100 latest results for each query. Once superseded, an older version can still exist even though latest-version search no longer returns it.
+The desktop version defaults to app.py and the launcher version to `mcp/package.json`. Pass `--npm-version` if the launcher has its own version. Repeat `--keyword` to replace the four default Registry queries. The checker verifies the active record, the two package entries, the public npm package, the npm search result, the extension manifest and matching GitHub, Registry and downloaded SHA-256 values. It checks the first 100 latest results for each query. Once superseded, an older version can still exist even though latest-version search no longer returns it.
 
 | Output | Interpretation |
 | --- | --- |
-| `publication_verified` | All primary checks passed for this version, including search. |
+| `publication_verified` | The npm package, extension, GitHub metadata and active Registry listing match, including all three hashes. |
+| distribution_verified | Publication passed and both listings also link the pinned npm launcher. |
+| search_verified | npm brand search and each requested Registry search returned the expected versions. The default exit status requires this and distribution verification. |
+| Glama deployment | A matching page alone leaves deployment unknown. An explicit missing-release warning marks it unavailable. |
 | `directory_probes_verified` | Both probed third-party URLs returned matching content. This is independent of primary publication. |
 | `not_found`, `no_match`, `unverified` | Respectively HTTP 404, no matching entry in the response, or an inconclusive network or parsing failure. Recheck the directory manually if its URL pattern has changed. |
 | Exit codes | 0 for primary success, 1 for failed primary checks, 2 if primary checks passed and required third-party probes did not. |

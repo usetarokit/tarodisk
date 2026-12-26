@@ -28,8 +28,16 @@ jobs:
           curl -fsSL --retry 3 "$base/$bundle" -o "$bundle"
           jq -e --arg v "$VERSION" --arg url "$base/$bundle" --arg sha "$(sha256sum "$bundle" | cut -d' ' -f1)" '
             .name == "io.github.usetarokit/tarodisk-cleanup-windows" and .version == $v and
-            any(.packages[]; .registryType == "mcpb" and .identifier == $url and .fileSha256 == $sha)
+            any(.packages[]; .registryType == "mcpb" and .identifier == $url and .fileSha256 == $sha and .transport.type == "stdio") and
+            any(.packages[]; .registryType == "npm" and .identifier == "tarodisk-mcp" and .transport.type == "stdio")
           ' server.json
+          npm_version=$(jq -er '.packages[] | select(.registryType == "npm") | .version' server.json)
+          [[ "$npm_version" =~ ^0\.3\.[0-9]+$ ]]
+          curl -fsSL --retry 3 "https://registry.npmjs.org/tarodisk-mcp/$npm_version" -o npm.json
+          jq -e --arg v "$npm_version" --arg name "$(jq -r .name server.json)" '
+            .name == "tarodisk-mcp" and .version == $v and .mcpName == $name and
+            .bin["tarodisk-mcp"] == "index.js" and (.os | index("win32") != null)
+          ' npm.json
       - name: Validate and publish with GitHub OIDC
         run: |
           set -euo pipefail
