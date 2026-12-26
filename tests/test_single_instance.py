@@ -55,7 +55,7 @@ class SingleInstanceTests(unittest.TestCase):
             self.assertIsNotNone(single_instance.claim(folder, wait_seconds=20))
             self.assertGreater(time.monotonic() - started, 0.5)
         finally:
-            holder.wait(10)
+            holder.communicate(timeout=10)
 
     def test_replacing_copy_gives_up_when_the_old_one_stays(self):
         folder = _folder()
@@ -69,7 +69,7 @@ class SingleInstanceTests(unittest.TestCase):
             self.assertIsNone(single_instance.claim(folder, wait_seconds=0.6))
         finally:
             holder.kill()
-            holder.wait(10)
+            holder.communicate(timeout=10)
 
 
 if __name__ == '__main__':

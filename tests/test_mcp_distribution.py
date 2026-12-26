@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -41,8 +42,10 @@ class DistributionTests(unittest.TestCase):
             'runpy.run_path("mcp_server.py", run_name="__main__")\n')
         requests = [{'jsonrpc': '2.0', 'id': 1, 'method': 'tools/list'},
                     {'jsonrpc': '2.0', 'id': 2, 'method': 'tools/call', 'params': {'name': 'overview'}}]
-        done = subprocess.run([sys.executable, '-c', script], cwd=build_mcpb.ROOT, capture_output=True, timeout=60,
-                              input='\n'.join(map(json.dumps, requests)).encode())
+        with tempfile.TemporaryDirectory() as tmp:  # never the settings and scans of whoever runs the tests
+            done = subprocess.run([sys.executable, '-c', script], cwd=build_mcpb.ROOT, capture_output=True, timeout=60,
+                                  env={**os.environ, 'LOCALAPPDATA': tmp},
+                                  input='\n'.join(map(json.dumps, requests)).encode())
         answers = {answer['id']: answer['result'] for answer in map(json.loads, done.stdout.splitlines())}
         self.assertEqual(done.returncode, 0, done.stderr.decode(errors='replace'))
         self.assertIn('overview', [tool['name'] for tool in answers[1]['tools']])

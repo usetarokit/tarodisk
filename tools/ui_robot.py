@@ -34,6 +34,7 @@ from tkinter import messagebox  # noqa: E402
 import aimodels  # noqa: E402
 import apps  # noqa: E402
 import cleaners  # noqa: E402
+import comfy  # noqa: E402
 import dashboard_data  # noqa: E402
 import devpages  # noqa: E402
 import engine  # noqa: E402
@@ -131,6 +132,13 @@ def fake_apps_find(drives, cancel, emit, progress, **options):
 
 
 aimodels.find, games.find, apps.find = fake_ai_find, fake_games_find, fake_apps_find
+# The real search would find the ComfyUI of whoever runs the tests and read every image it ever made.
+COMFY_MODELS, COMFY_WORKFLOWS = SANDBOX / 'ComfyUI' / 'models', SANDBOX / 'ComfyUI' / 'user' / 'workflows'
+fill(COMFY_MODELS / 'checkpoints')
+(COMFY_MODELS / 'checkpoints' / 'demo.safetensors').write_bytes(b'x' * 1024)
+COMFY_WORKFLOWS.mkdir(parents=True)
+(COMFY_WORKFLOWS / 'demo.json').write_text('{"nodes": []}', encoding='utf-8')
+comfy.discover = lambda drive_roots: ([str(COMFY_MODELS)], [str(COMFY_WORKFLOWS)])
 installed = set()  # registry keys the fake Installed apps list still holds
 launched = []
 apps.uninstall_command = lambda key: f'"C:\\Fake\\{key}\\unins000.exe"' if key in installed else ''
