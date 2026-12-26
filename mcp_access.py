@@ -14,6 +14,7 @@ from contextlib import suppress
 import cleaners
 import i18n
 import mcp_helper
+import windows
 
 OFF, LOOK, SUGGEST = 'off', 'look', 'suggest'
 LEVELS = (OFF, LOOK, SUGGEST)
@@ -59,10 +60,67 @@ def set_private(paths):
     i18n.update_settings(mcp_private=list(kept.values())[:MAX_PRIVATE])
 
 
+def _real(path):
+    """Where a path really is: without folder links, short names and drive letters made with "subst"."""
+    try:
+        return cleaners.plain_path(os.path.realpath(path))
+    except (OSError, ValueError):
+        return os.path.abspath(path)
+
+
+def hidden_folders(roots=None):
+    """The private folders under every name they can have below these roots (default: all drives)."""
+    folders = private_folders()
+    return spellings(folders, [root for root, _ in windows.drives()] if roots is None else roots) if folders else []
+
+
+def spellings(folders, roots):
+    actual = [_real(folder) for folder in folders]
+    found = {cleaners.normal(folder): folder for folder in (*folders, *actual)}
+    for root in roots:
+        place = _real(root)
+        if cleaners.normal(place) == cleaners.normal(root):
+            continue
+        for folder in actual:
+            if cleaners.within(folder, place):
+                other = os.path.join(root, os.path.relpath(folder, place))
+            elif cleaners.within(place, folder):
+                other = root
+            else:
+                continue
+            found.setdefault(cleaners.normal(other), os.path.normpath(other))
+    return list(found.values())
+
+
 def is_private(path, folders=None):
-    path = cleaners.normal(path)
-    return any(cleaners.within(path, cleaners.normal(folder)) for folder in
-               (private_folders() if folders is None else folders))
+    folders = private_folders() if folders is None else folders
+    places = [cleaners.normal(place) for place in (path, _real(path))] if folders else ()
+    return any(cleaners.within(place, cleaners.normal(name)) for folder in folders
+               for name in (folder, _real(folder)) for place in places)
+
+
+def other_name_for_this_pc(path):
+    """True for a network or device path that leads to a drive of this PC, such as \\\\localhost\\C$.
+    The private folders are not recognised below it, and the drive letter works just as well."""
+    path = _real(path)
+    if not path.startswith('\\\\'):
+        return False
+    if path[2:4] in ('?\\', '.\\'):
+        return True
+    while True:  # the volume's serial number is the same however it is reached
+        try:
+            volume = os.stat(path).st_dev
+            break
+        except OSError:
+            above = os.path.dirname(path)
+            if above == path:
+                return False
+            path = above
+    for root, _ in windows.drives():
+        with suppress(OSError):
+            if os.stat(root).st_dev == volume:
+                return True
+    return False
 
 
 def hide(value, folders):
@@ -112,6 +170,8 @@ def shield(connection, folders):
     if not folders:
         return lambda action, *_: sqlite3.SQLITE_OK if action in _READS else sqlite3.SQLITE_DENY
     import secrets
+    folders = spellings(folders, [row[0] for row in connection.execute(
+        'SELECT path FROM folders_raw WHERE parent_id IS NULL').fetchall()])
     mark = secrets.token_hex(16)
     attached = [row[1] for row in connection.execute('PRAGMA database_list').fetchall()
                 if row[1] not in ('main', 'temp')]
@@ -212,7 +272,7 @@ def forget(items):
 
 def protected_paths():
     """Paths no proposal may include: what the user keeps and what the user hides."""
-    return [entry['item'] for entry in kept() if ':' in entry['item']] + private_folders()
+    return [entry['item'] for entry in kept() if ':' in entry['item']] + hidden_folders()
 
 
 # ---- what AI programs did ----

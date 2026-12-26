@@ -111,6 +111,34 @@ class PrivateTests(Isolated):
             with self.subTest(name), self.assertRaisesRegex(mcp_server.ToolError, 'private'):
                 self.call(name, **arguments)
 
+    def test_a_private_folder_is_private_under_its_other_names(self):
+        diary, link = self.data / 'tree' / 'Diary', self.data / 'link'
+        (diary / 'Deep').mkdir(parents=True)
+        (self.data / 'tree' / 'open').mkdir()
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(link), str(diary)], check=True, capture_output=True)
+        self.addCleanup(os.rmdir, link)
+        self.assertFalse(mcp_access.is_private(link, [str(self.data / 'tree' / 'open')]))
+        self.assertTrue(mcp_access.is_private(link / 'Deep', [str(diary)]))
+        self.assertTrue(mcp_access.is_private(diary / 'Deep', [str(link)]))  # the user chose the link
+
+        tree, real = str(self.data / 'tree'), mcp_access._real
+        # Q: stands for a folder, as after "subst Q: <tree>".
+        with patch.object(mcp_access, '_real', lambda path: real(str(path).replace('Q:', tree, 1))):
+            names = mcp_access.spellings([str(diary)], ['Q:\\', 'C:\\'])
+            self.assertEqual(names, [str(diary), 'Q:\\Diary'])
+            self.assertEqual(mcp_access.spellings([str(self.data)], ['Q:\\'])[1:], ['Q:\\'])
+            mcp_access.set_private([str(diary)])  # the scan of Q: made in setUp
+            self.assertEqual(self.call('query_scan', sql='SELECT name FROM files_raw')['rows'], [['open.txt']])
+
+    def test_a_network_name_of_this_pc_is_refused(self):
+        share = f'\\\\localhost\\{self.data.drive[0]}$'
+        if not os.path.isdir(share):
+            self.skipTest('the administrative shares are off')
+        for path in (share, share + str(self.data)[2:], share + '\\not there'):
+            with self.subTest(path), self.assertRaisesRegex(mcp_server.ToolError, 'drive letter'):
+                mcp_server.full(path)
+        self.assertFalse(mcp_access.other_name_for_this_pc(str(self.data)))
+
     def test_a_private_folder_is_taken_out_of_every_answer_and_proposal(self):
         answer = {'rows': [{'path': 'Q:\\Diary\\a'}, {'path': 'Q:\\Diary2\\b', 'size': 1}], 'error': 'cannot read Q:\\Diary\\a',
                   'groups': [{'size': 3, 'copies': [{'path': 'Q:\\diary\\x'}, {'path': 'Q:\\y'}]}]}

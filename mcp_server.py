@@ -294,6 +294,8 @@ def full(path):
         path = mcp_helper.full_path(path)
     except ValueError as error:
         raise ToolError(str(error)) from error
+    if mcp_access.other_name_for_this_pc(path):
+        raise ToolError(f'{path}: this is a drive of this PC. Use its drive letter, such as C:\\Folder.')
     if mcp_access.is_private(path):
         raise ToolError('The user keeps this folder private from AI programs. Leave it out, and do not look for it '
                         'another way.')
@@ -1038,9 +1040,9 @@ def _call(name, arguments):
     if missing:
         raise ToolError(f'{name} needs {", ".join(missing)}')
     try:
-        return redact(mcp_access.hide(task(**arguments), mcp_access.private_folders()))
+        return redact(mcp_access.hide(task(**arguments), mcp_access.hidden_folders()))
     except ToolError as error:
-        raise ToolError(redact(mcp_access.hide(str(error), mcp_access.private_folders()))) from error
+        raise ToolError(redact(mcp_access.hide(str(error), mcp_access.hidden_folders()))) from error
 
 
 # ---- the protocol: one JSON-RPC message per line ----
