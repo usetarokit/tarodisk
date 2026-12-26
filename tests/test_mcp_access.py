@@ -387,6 +387,22 @@ class InsightTests(Isolated):
         self.assertEqual(result['status'], 'done')
         return result
 
+    def test_overview_and_growth_select_one_snapshot_each(self):
+        root = self.data / 'snapshot'
+        root.mkdir()
+        self.scan(root)
+        selected = mcp_server.newest_scan()
+        for tool in ('overview', 'what_changed'):
+            with self.subTest(tool=tool), patch.object(mcp_insight, 'drives', return_value=[]), \
+                    patch.object(mcp_server, 'newest_scan', side_effect=[selected, AssertionError('reread')]), \
+                    patch.object(mcp_insight, 'growth', return_value={}) as growth:
+                result = self.call(tool)
+                if tool == 'overview':
+                    self.assertEqual(result['last_scan']['made_at'], selected[1]['made_at'])
+                    self.assertEqual(len(result['scanned_folders']), 1)
+                else:
+                    self.assertEqual(growth.call_args.args[1], selected[2])
+
     def test_growth_duplicates_and_waste_leave_the_scan_untouched(self):
         root = self.data / 'files'
         (root / 'big' / 'deep').mkdir(parents=True)

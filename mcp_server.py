@@ -267,12 +267,12 @@ def newest_scan(about=None):
     return db_paths, summary, stamp
 
 
-def open_scan(own_sql=False, about=None):
+def open_scan(own_sql=False, about=None, *, snapshot=None):
     """The latest scan(s), read-only and without the user's private folders, and their age in hours.
 
     own_sql: the AI writes the queries. about: the path in question, for the age of its own drive."""
     import scanstore
-    db_paths, summary, _ = newest_scan(about)
+    db_paths, summary, _ = newest_scan(about) if snapshot is None else snapshot
     try:
         import engine
         connection = scanstore.open_view(db_paths, readonly=True, timeout=10.0)
@@ -350,8 +350,9 @@ def overview(health=False):
     import mcp_insight
     result = {'drives': mcp_insight.drives(), 'access': mcp_access.level()}
     try:
-        result['last_scan'] = newest_scan()[1]
-        connection, _ = open_scan()
+        snapshot = newest_scan()
+        result['last_scan'] = snapshot[1]
+        connection, _ = open_scan(snapshot=snapshot)
         try:
             result['scanned_folders'] = [dict(row) for row in connection.execute(
                 'SELECT path, size, count AS files FROM folders_raw WHERE parent_id IS NULL ORDER BY size DESC')]
@@ -681,9 +682,10 @@ def find_duplicates(paths=None, folder=None, min_mb=50, limit=30):
 @slow
 def what_changed(days=None, limit=20):
     import mcp_insight
-    connection, _ = open_scan()
+    snapshot = newest_scan()
+    connection, _ = open_scan(snapshot=snapshot)
     try:
-        return mcp_insight.growth(connection, newest_scan()[2], days, max(1, min(int(limit), 100)), CANCEL)
+        return mcp_insight.growth(connection, snapshot[2], days, max(1, min(int(limit), 100)), CANCEL)
     except ValueError as error:
         raise ToolError(str(error)) from error
     finally:
