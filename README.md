@@ -62,9 +62,12 @@ Download the installer or portable ZIP from [GitHub Releases](https://github.com
 | --- | --- |
 | Installer | Double-click `TaroKit-DiskInspector-Setup-0.3.11.exe`, complete the wizard, then open **TaroDisk** from Start (v0.3.11 binaries still carry the `TaroKit Disk Inspector` filename). |
 | Portable | Extract all of `TaroKit-DiskInspector-Portable-0.3.11.zip` together. Run `TaroKitDiskInspector.exe` inside the extracted folder. |
+| [Scoop](https://scoop.sh) | Run `scoop bucket add tarokit https://github.com/usetarokit/scoop-bucket`, then `scoop install tarokit/tarodisk`. This installs the portable edition. Update with `scoop update`, then `scoop update tarodisk`. |
 | Source | Install Windows Python 3.12 with Tk, Node.js 22 and WebView2. Run `py -3.12 -m pip install pywebview==6.2.1 blake3`, `npm --prefix frontend ci` and `npm --prefix frontend run build`. From the folder containing `app.py`, run `py -3.12 app.py` or double-click `Start Disk Inspector.cmd`. |
 
 > **Updating from v0.3.4 or earlier:** download and run the new installer once; your settings and results in `%LOCALAPPDATA%\TaroKit\DiskInspector` are kept. From v0.3.5 on, the installed edition offers **Update now** in the app. The new interface uses Microsoft Edge WebView2, which Windows 11 includes and Windows 10 gets with Edge; without it TaroDisk opens its original interface.
+
+> **One edition is enough.** The installer and the portable edition (ZIP or Scoop) can be on the same PC, but they share the same settings and results and only one window opens at a time. Each one is updated separately, so keep the one you prefer.
 
 > **Windows SmartScreen:** the first time you open the installer, Windows may show “Windows protected your PC”. This is expected for a new unsigned app and does not mean a virus was found: select **More info → Run anyway**. See [“Windows protected your PC”](#windows-protected-your-pc) below for why and how to check your download.
 
@@ -263,9 +266,12 @@ Copy-Item "$taro\_internal\skills\tarodisk" $skills -Recurse -Force
 | --- | --- |
 | 安裝版 | 雙擊 `TaroKit-DiskInspector-Setup-0.3.11.exe`，依精靈完成安裝，再從開始功能表開啟 **TaroDisk**（v0.3.11 安裝檔與執行檔仍沿用原檔名）。 |
 | 可攜版 | 將 `TaroKit-DiskInspector-Portable-0.3.11.zip` 完整解壓縮到同一資料夾，執行其中的 `TaroKitDiskInspector.exe`。 |
+| [Scoop](https://scoop.sh) | 執行 `scoop bucket add tarokit https://github.com/usetarokit/scoop-bucket`，再執行 `scoop install tarokit/tarodisk`，裝的是可攜版。更新時先執行 `scoop update`，再執行 `scoop update tarodisk`。 |
 | 原始碼 | 安裝含 Tk 的 Python 3.12、Node.js 22 和 WebView2。先依序執行 `py -3.12 -m pip install pywebview==6.2.1 blake3`、`npm --prefix frontend ci`、`npm --prefix frontend run build`。在含有 `app.py` 的資料夾執行 `py -3.12 app.py` 或雙擊 `Start Disk Inspector.cmd`。 |
 
 > **從 v0.3.4 或更早版本更新：** 請下載新版安裝檔執行一次，`%LOCALAPPDATA%\TaroKit\DiskInspector` 內的設定與結果都會保留。從 v0.3.5 起，安裝版可在程式內按「立即更新」。新介面使用 Microsoft Edge WebView2：Windows 11 內建，Windows 10 安裝 Edge 時也會一併安裝；沒有 WebView2 時會改開傳統介面。
+
+> **裝一種就好。** 安裝版與可攜版（ZIP 或 Scoop）可以同時存在，但會共用同一份設定與結果，一次也只會開啟一個視窗。兩邊要各自更新，建議只留一種。
 
 > **Windows SmartScreen 提示：** 第一次開啟安裝檔時，Windows 可能顯示「Windows 已保護您的電腦」。這是未簽章的新程式常見的提示，不代表偵測到病毒：點「其他資訊」→「仍要執行」即可。原因和如何確認檔案沒被動過，請見下方[「Windows 已保護您的電腦」說明](#windows-已保護您的電腦)。
 
