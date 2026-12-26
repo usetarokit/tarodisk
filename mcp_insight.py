@@ -258,7 +258,7 @@ def waste(connection, limit):
         used = {key: value for key, value in times.items() if f':{key}' in where}
         count, total = connection.execute(f'SELECT count(*), sum(f.size) FROM files_raw f WHERE {where}', used).fetchone()
         rows = connection.execute(f'SELECT d.path, f.name, f.size, f.mtime, f.advice {source}{where} '
-                                  f'ORDER BY f.size DESC LIMIT {int(limit)}', used).fetchall() if count else []
+                                  f'ORDER BY +f.size DESC LIMIT {int(limit)}', used).fetchall() if count else []
         add(kind, note, [{'path': os.path.join(row[0], row[1]), 'size': row[2], 'modified': day_time(row[3])[:10],
                           'verdict': row[4]} for row in rows], total, count)
 

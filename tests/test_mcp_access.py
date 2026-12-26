@@ -84,6 +84,11 @@ class PrivateTests(Isolated):
         self.assertEqual(self.call('query_scan', sql='SELECT name FROM files_raw')['rows'], [['open.txt']])
         self.assertEqual(self.call('query_scan', sql='SELECT path FROM folders_raw ORDER BY id')['rows'], [['Q:\\'], ['Q:\\Diary2']])
         self.assertEqual(self.call('find_files')['matching_files'], 1)
+        for folder in ('Q:\\', 'q:', 'Q:\\Diary2'):  # a parent of the private folder must not count what is in it
+            for min_mb in (0, 1e-6):
+                found = self.call('find_files', folder=folder, min_mb=min_mb)
+                self.assertEqual((found['matching_files'], found['matching_bytes']), (1, 5), folder)
+                self.assertEqual([file['path'] for file in found['files']], ['Q:\\Diary2\\open.txt'])
         for name, arguments in (('inspect', {'path': 'Q:\\Diary\\Deep'}), ('find_files', {'folder': 'Q:\\diary'}),
                                 ('remember', {'keep': ['Q:\\Diary']}), ('show_in_app', {'path': 'Q:\\Diary'})):
             with self.subTest(name), self.assertRaisesRegex(mcp_server.ToolError, 'private'):

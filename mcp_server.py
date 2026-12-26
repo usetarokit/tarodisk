@@ -412,14 +412,19 @@ def inspect(path, limit=20):
         connection.close()
 
 
+FEW_FILES_FROM = 1024 * 1024  # bytes: about one file in a hundred is larger
+
+
 def find_files(folder=None, name_contains=None, extensions=None, kind=None, verdict=None, min_mb=0,
                not_modified_for_days=None, limit=50):
-    where, values = ['f.size >= ?'], [int(float(min_mb) * 1024 * 1024)]
+    smallest = int(float(min_mb) * 1024 * 1024)
+    # Reading most files in the order of the size index is one random read per file: over a minute on a big
+    # scan, against a second for reading the table from start to end. The + keeps SQLite off that index.
+    size = 'f.size' if smallest >= FEW_FILES_FROM else '+f.size'
+    where, values = [f'{size} >= ?'], [smallest]
     if folder:
         folder = full(folder)
-        prefix = folder.rstrip('\\') + '\\'
-        where.append("lower(substr(d.path || '\\', 1, ?)) = lower(?)")
-        values += [len(prefix), prefix]
+        where.append('+f.folder_id IN (SELECT id FROM temp.wanted_folders)')
     if name_contains:
         where.append('instr(lower(f.name), lower(?)) > 0')
         values.append(name_contains)
@@ -434,16 +439,21 @@ def find_files(folder=None, name_contains=None, extensions=None, kind=None, verd
     if not_modified_for_days is not None:
         where.append('f.mtime < ?')
         values.append(time.time_ns() - int(float(not_modified_for_days) * DAY_NS))
-    source = 'FROM files_raw f JOIN folders_raw d ON d.id = f.folder_id WHERE ' + ' AND '.join(where)
+    source = 'FROM files_raw f WHERE ' + ' AND '.join(where)
     connection, age = open_scan(about=folder)
     try:
-        files, size = connection.execute(f'SELECT count(*), coalesce(sum(f.size), 0) {source}', values).fetchone()
+        if folder:
+            prefix = folder.rstrip('\\') + '\\'
+            connection.execute('CREATE TEMP TABLE wanted_folders (id INTEGER PRIMARY KEY)')
+            connection.execute("INSERT INTO wanted_folders SELECT id FROM folders_raw "
+                               "WHERE lower(substr(path || '\\', 1, ?)) = lower(?)", (len(prefix), prefix))
+        files, total = connection.execute(f'SELECT count(*), coalesce(sum(f.size), 0) {source}', values).fetchone()
         rows = connection.execute(
             f'SELECT d.path AS folder, f.name, f.size, f.mtime, f.kind, f.advice, w.val AS what, r.val AS reason '
-            f'FROM (SELECT f.* {source} ORDER BY f.size DESC LIMIT ?) f JOIN folders_raw d ON d.id = f.folder_id '
+            f'FROM (SELECT f.* {source} ORDER BY {size} DESC LIMIT ?) f JOIN folders_raw d ON d.id = f.folder_id '
             f'LEFT JOIN strings w ON w.id = f.what_id LEFT JOIN strings r ON r.id = f.reason_id ORDER BY f.size DESC',
             (*values, max(1, min(int(limit), MAX_ROWS)))).fetchall()
-        return {'scan_age_hours': age, 'matching_files': files, 'matching_bytes': size, 'files': [
+        return {'scan_age_hours': age, 'matching_files': files, 'matching_bytes': total, 'files': [
             {'path': os.path.join(row['folder'], row['name']), 'size': row['size'], 'modified': day(row['mtime']),
              'kind': row['kind'], 'verdict': row['advice'], 'what': row['what'], 'why': row['reason']} for row in rows]}
     finally:

@@ -456,6 +456,44 @@ class McpTests(SharedScanCase):
         for folder, files in ((C, 1), ('D:', 1), ('N:\\photos', 1)):
             self.assertEqual(mcp_server.find_files(folder=folder)['matching_files'], files, folder)
 
+    def test_a_drive_is_counted_without_the_private_folder_in_it(self):
+        made = {root: self.drive(root, [(root + 'Open', 'a.txt', 5), (root + 'Diary', 'secret.txt', 30)]) for root in (C, D)}
+        scanstore.publish_drives(self.data, {root: entry for root, (_, entry) in made.items()}, active_scope='all', source='ui')
+        with patch.object(mcp_server.mcp_access, 'private_folders', return_value=['D:\\Diary']):
+            for folder, files, size in ((None, 3, 40), (C, 2, 35), (D, 1, 5), ('d:\\OPEN', 1, 5)):
+                found = mcp_server.find_files(folder=folder)
+                self.assertEqual((found['matching_files'], found['matching_bytes']), (files, size), folder)
+                self.assertNotIn('D:\\Diary\\secret.txt', [file['path'] for file in found['files']])
+
+    def test_a_search_of_most_files_does_not_follow_the_size_index(self):
+        """One random read per file: 95 seconds on a real scan of 3 million files, against 2."""
+        self.publish(C, D)
+        plans, opened = [], mcp_server.open_scan
+
+        class Recorder:
+            def __init__(self, connection):
+                self.connection = connection
+
+            def execute(self, sql, values=()):
+                if sql.startswith('SELECT'):
+                    plans.append(' '.join(row[3] for row in self.connection.execute('EXPLAIN QUERY PLAN ' + sql, values)))
+                return self.connection.execute(sql, values)
+
+            def close(self):
+                self.connection.close()
+
+        def open_scan(**options):
+            connection, age = opened(**options)
+            return Recorder(connection), age
+
+        with patch.object(mcp_server, 'open_scan', side_effect=open_scan):
+            for arguments, indexed in (({}, False), ({'folder': C}, False), ({'extensions': ['iso']}, False), ({'min_mb': 100}, True)):
+                plans.clear()
+                mcp_server.find_files(**arguments)
+                self.assertEqual(len(plans), 2)
+                for plan in plans:
+                    self.assertEqual('files_size' in plan, indexed, (arguments, plan))
+
     def test_every_drive_an_ai_program_scans_first_is_shown(self):
         self.scan(C, D)
         self.assertEqual([root for root, _, _ in scanstore.active_entries(self.data)], [C, D])

@@ -105,7 +105,7 @@ def worktrees(connection, cancel):
     if not shutil.which('git'):
         return None
     rows = connection.execute("SELECT d.path FROM files_raw f JOIN folders_raw d ON d.id = f.folder_id "
-                              "WHERE f.size BETWEEN 8 AND 4096 AND f.name = '.git' LIMIT 5000").fetchall()
+                              "WHERE +f.size BETWEEN 8 AND 4096 AND f.name = '.git' LIMIT 5000").fetchall()
     folders = [row[0] for row in rows if is_worktree(row[0])][:MAX_WORKTREES]
     with ThreadPoolExecutor(max_workers=4) as pool:
         found = [item for item in pool.map(lambda folder: worktree(folder, cancel), folders) if item]
