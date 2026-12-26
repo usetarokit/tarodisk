@@ -192,7 +192,7 @@ def growth(connection, scan_date, days, limit, cancel):
               'note': 'Deleted files are not in these numbers. total_change includes them.'}
     points = dashboard_data.trend(dashboard_data.trend_files(i18n.DATA_DIR, scan_date))['points']
     before = dict(points).get(captured)
-    if before is not None:
+    if before is not None and not i18n.read_settings().get('mcp_private'):
         result['total_change'] = points[-1][1] - before
     return result
 

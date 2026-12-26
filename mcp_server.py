@@ -332,6 +332,10 @@ def scan(roots=None, fast=True):
         result = mcp_helper.scan(secrets.token_hex(8), roots, fast, CANCEL)
     if result.get('status') != 'done':
         raise ToolError(f"The scan did not finish: {result.get('error', result.get('status'))}")
+    if mcp_access.private_folders():
+        # These counters describe the full disk before the private-folder filter.
+        for field in ('files', 'bytes', 'skipped'):
+            result.pop(field, None)
     result.pop('database', None)
     result.pop('time', None)
     if note:
@@ -359,6 +363,11 @@ def overview(health=False):
         result['disk_health'] = mcp_insight.disk_health()
     if hidden := len(mcp_access.private_folders()):
         result['private_folders_hidden'] = hidden
+        summary = result['last_scan']
+        if isinstance(summary, dict):
+            for entry in (summary, *summary.get('per_drive', {}).values()):
+                entry.pop('files', None)
+                entry.pop('bytes', None)
     if kept := mcp_access.kept():
         result['user_keeps'] = [{'item': entry['item'], 'reason': entry.get('reason', '')} for entry in kept]
     return result

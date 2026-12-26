@@ -64,6 +64,23 @@ class PrivateTests(Isolated):
         mcp_helper.write_json(mcp_helper.LATEST, {'database': path.name, 'roots': ['Q:\\'], 'time': time.time(), 'files': 3, 'bytes': 60})
         mcp_access.set_private(['q:\\DIARY'])
 
+    def test_private_parent_outside_the_scan_is_still_hidden(self):
+        with closing(sqlite3.connect(mcp_helper.FOLDER / 'scan-test.sqlite')) as db:
+            db.execute('UPDATE folders_raw SET parent_id=NULL WHERE id IN (3,4)')
+            db.execute('DELETE FROM files_raw WHERE id=1')
+            db.execute('DELETE FROM folders_raw WHERE id IN (1,2)')
+            db.commit()
+        self.assertEqual(self.call('query_scan', sql='SELECT name FROM files_raw')['rows'], [['open.txt']])
+        self.assertEqual(self.call('find_files')['matching_bytes'], 5)
+
+    def test_parent_totals_exclude_nested_private_folders_once(self):
+        mcp_access.set_private([r'Q:\Diary', r'Q:\Diary\Deep'])
+        self.assertEqual(self.call('query_scan', sql='SELECT size,count FROM folders_raw WHERE id=1')['rows'], [[30, 1]])
+        with patch('mcp_insight.drives', return_value=[]):
+            summary = self.call('overview')
+        self.assertEqual(summary['scanned_folders'][0]['size'], 30)
+        self.assertNotIn('bytes', summary['last_scan'])
+
     def test_no_tool_and_no_sql_reveals_a_private_name(self):
         attempts = ['SELECT * FROM files_raw', 'SELECT * FROM main.files_raw', 'SELECT * FROM folders_raw',
                     'SELECT * FROM main.folders_raw', 'SELECT * FROM files', 'SELECT * FROM main.files', 'SELECT * FROM folders',

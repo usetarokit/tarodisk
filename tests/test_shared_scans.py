@@ -440,6 +440,15 @@ class McpTests(SharedScanCase):
         with patch.object(engine, 'scan_to_file', engine_scan or fake), patch.object(engine, 'auto_save_baseline'):
             return mcp_helper._scan_shared_drives(list(roots), True, threading.Event(), lambda *_: None)
 
+    def test_private_drive_and_private_custom_root(self):
+        self.publish(C, D)
+        with patch('mcp_access.private_folders', return_value=[C, 'N:\\']):
+            self.assertEqual(mcp_server.find_files()['matching_files'], 1)
+            self.assertEqual(mcp_server.query_scan('SELECT path FROM folders_raw')['rows'], [[D]])
+            self.custom()
+            self.assertEqual(mcp_server.find_files()['matching_files'], 0)
+            self.assertEqual(mcp_server.query_scan('SELECT name FROM files_raw')['rows'], [])
+
     def test_the_newest_custom_folder_is_seen(self):
         self.publish(C)
         self.assertEqual(mcp_server.newest_scan()[1]['scanned'], [C])

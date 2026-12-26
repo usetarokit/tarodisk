@@ -124,15 +124,30 @@ def shield(connection, folders):
         connection.execute(f'INSERT OR IGNORE INTO hidden_{mark} SELECT id FROM folders_raw WHERE path = ?', (path,))
     if connection.execute(f'SELECT count(*) FROM hidden_{mark}').fetchone()[0] < len(wanted):
         # Another spelling, or not in this scan. SQLite's own NOCASE knows only English letters.
-        connection.executemany(f'INSERT OR IGNORE INTO hidden_{mark} VALUES (?)', [
-            (row[0],) for row in connection.execute('SELECT id, path FROM folders_raw').fetchall()
-            if cleaners.normal(row[1]) in wanted])
+        candidates = connection.execute('SELECT id, path FROM folders_raw')
+        connection.executemany(f'INSERT OR IGNORE INTO hidden_{mark} VALUES (?)',
+                               ((row[0],) for row in candidates if cleaners.normal(row[1]) in wanted))
+    # A custom scan can start *inside* a private folder, without an entry for its parent.
+    roots = connection.execute('SELECT id,path FROM folders_raw WHERE parent_id IS NULL')
+    connection.executemany(f'INSERT OR IGNORE INTO hidden_{mark} VALUES (?)',
+                           ((row[0],) for row in roots if is_private(row[1], folders)))
     connection.execute(f'''
         INSERT OR IGNORE INTO hidden_{mark}
         WITH RECURSIVE inside(id) AS (
             SELECT id FROM hidden_{mark}
             UNION SELECT f.id FROM folders_raw f JOIN inside ON f.parent_id = inside.id)
         SELECT id FROM inside''')
+    # Subtract only the outermost hidden subtrees from the precomputed ancestor totals.
+    connection.execute(f'CREATE TEMP TABLE removed_{mark} (id INTEGER PRIMARY KEY, bytes INTEGER, files INTEGER)')
+    connection.execute(f'''
+        INSERT INTO removed_{mark}
+        WITH RECURSIVE ancestors(id, bytes, files) AS (
+            SELECT f.parent_id, f.size, f.count FROM hidden_{mark} h JOIN folders_raw f ON f.id=h.id
+            WHERE f.parent_id IS NOT NULL AND f.parent_id NOT IN (SELECT id FROM hidden_{mark})
+            UNION ALL
+            SELECT f.parent_id, a.bytes, a.files FROM ancestors a JOIN folders_raw f ON f.id=a.id
+            WHERE f.parent_id IS NOT NULL)
+        SELECT id, sum(bytes), sum(files) FROM ancestors GROUP BY id''')
     connection.commit()
 
     # Replace any federated temp views so they cannot bypass the hidden-folder filter.
@@ -140,8 +155,13 @@ def shield(connection, folders):
         connection.execute(f'DROP VIEW IF EXISTS temp.{old_view}')
 
     for table, column in (('files_raw', 'folder_id'), ('folders_raw', 'id')):
+        select, join = 'f.*', ''
+        if table == 'folders_raw':
+            select = ('f.id, f.path, f.parent_id, max(0, f.size-coalesce(r.bytes,0)) AS size, '
+                      'max(0, f.count-coalesce(r.files,0)) AS count')
+            join = f'LEFT JOIN temp.removed_{mark} r ON r.id=f.id'
         union = ' UNION ALL '.join(
-            f'SELECT * FROM {src}.{table} WHERE {column} NOT IN (SELECT id FROM temp.hidden_{mark})'
+            f'SELECT {select} FROM {src}.{table} f {join} WHERE f.{column} NOT IN (SELECT id FROM temp.hidden_{mark})'
             for src in sources
         )
         connection.execute(f'CREATE TEMP VIEW {table}_{mark} AS {union}')
@@ -152,6 +172,8 @@ def shield(connection, folders):
         if action not in _READS:
             return sqlite3.SQLITE_DENY
         if action == sqlite3.SQLITE_READ and source not in inner:
+            if database == 'temp' and second and first in (f'hidden_{mark}', f'removed_{mark}'):
+                return sqlite3.SQLITE_DENY
             if 'schema' in first or 'master' in first:
                 return sqlite3.SQLITE_DENY
             if database in source_set and first not in ('strings', 'duplicates', 'growth'):
