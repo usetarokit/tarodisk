@@ -29,6 +29,10 @@ class SharedScanCase(unittest.TestCase):
     def setUp(self):
         test_scanstore.ScanStoreTests.setUp(self)
         self.addCleanup(gc.collect)
+        # A cleanup report saves itself: never into the history of whoever runs the tests.
+        saved = patch.object(devpages, 'DATA', self.data)
+        saved.start()
+        self.addCleanup(saved.stop)
 
     def drive(self, root, files=None, **options):
         path = self.data / scanstore.make_db_name(root)
