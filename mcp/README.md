@@ -4,7 +4,7 @@ Ask Claude Code, Codex, Cursor or VS Code what grew on C:, which AI models are d
 
 ## Install
 
-Install [TaroDisk for Windows 10/11 x64](https://github.com/usetarokit/tarodisk/releases/latest) **0.3.11 or later** with the Setup installer. This package is a local stdio launcher for TaroDiskMCP.exe. It has no dependencies and does not download the desktop application. For the portable ZIP or to connect without Node, use **Settings → AI Assistants** in TaroDisk.
+Install [TaroDisk for Windows 10/11 x64](https://github.com/usetarokit/tarodisk/releases/latest) **0.3.11 or later** with the Setup installer or [Scoop](https://github.com/usetarokit/scoop-bucket). This package is a local stdio launcher for TaroDiskMCP.exe. It has no dependencies and does not download the desktop application. For the portable ZIP or to connect without Node, use **Settings → AI Assistants** in TaroDisk.
 
 Choose one connection per client. Restart the client after setup.
 
@@ -25,16 +25,16 @@ Open the tarodisk-mcp-*.mcpb attachment from the [GitHub release](https://github
 
 ### npm clients
 
-The [npm launcher](https://www.npmjs.com/package/tarodisk-mcp/v/0.3.11) is available independently of the MCP Registry. Use Node.js 18+ with the pinned version below. In PowerShell for Codex run
+The [npm launcher](https://www.npmjs.com/package/tarodisk-mcp/v/0.3.12) is available independently of the MCP Registry. Use Node.js 18+ with the pinned version below. In PowerShell for Codex run
 
-    codex mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.11
+    codex mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.12
 
 For an MCP client that reads JSON, add this server under mcpServers (servers in VS Code).
 
     {
       "tarodisk": {
         "command": "cmd.exe",
-        "args": ["/d", "/c", "npx", "-y", "tarodisk-mcp@0.3.11"]
+        "args": ["/d", "/c", "npx", "-y", "tarodisk-mcp@0.3.12"]
       }
     }
 
@@ -42,8 +42,8 @@ For an MCP client that reads JSON, add this server under mcpServers (servers in 
 
 Use one of these on the Windows PC running TaroDisk. Antigravity App and CLI use the shared config in ~/.gemini/config/mcp_config.json. Grok Bot runs stdio tools on its cloud computer and cannot reach this local drive through that connection.
 
-    agy mcp add tarodisk cmd.exe /d /c npx -y tarodisk-mcp@0.3.11
-    grok mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.11
+    agy mcp add tarodisk cmd.exe /d /c npx -y tarodisk-mcp@0.3.12
+    grok mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.12
 
 ## Try it
 

@@ -14,7 +14,8 @@ $dir; if ($dir) { Test-Path (Join-Path $dir 'TaroDiskMCP.exe') }
 
 - A folder and `True`: go to step 3.
 - A folder and `False`: the installed version is too old. Do step 2, which updates it in place and keeps its settings.
-- Nothing: do step 2. If the user has the portable ZIP, set `$dir` to the folder that holds `TaroDiskMCP.exe` and go to step 3.
+- Nothing, but `scoop prefix tarodisk` prints a folder: the user installed it with Scoop. Set `$dir` to that folder and go to step 3. If `TaroDiskMCP.exe` is not in it, run `scoop update`, then `scoop update tarodisk`.
+- Nothing at all: do step 2. If the user has the portable ZIP, set `$dir` to the folder that holds `TaroDiskMCP.exe` and go to step 3.
 
 ## 2. Install or update it
 
@@ -71,13 +72,19 @@ Copy-Item (Join-Path $dir '_internal\skills\tarodisk') $skills -Recurse -Force
 & $mcp overview
 ```
 
-JSON with the drives and their free space means it works. This only reads. Then tell the user:
+JSON with the drives and their free space means it works. This only reads. Then reply in the user's language and tell them:
 
 - what you installed and where;
-- to restart this AI program, or start a new session, so the tools load;
-- a first question to try, such as "What is filling my C: drive?";
-- that nothing is cleaned until they press **Start Cleaning** in the TaroDisk window;
-- that TaroDisk > **Settings** > **AI Assistants** is where they limit you to looking, hide folders from you, and see what you asked for;
+- to restart this AI program, or start a new session, so the MCP tools load;
+- **how to call TaroDisk**: just chat in plain language — no slash commands or tool names are needed; start with "Use TaroDisk..." when you want to make sure the AI uses TaroDisk MCP instead of running shell commands;
+- **4–5 example prompts** they can copy and try right away (translated to the user's language):
+  1. Check what is filling C: drive (read-only first: `overview`, `list_items`, and `what_changed`, without cleaning anything);
+  2. Clean up coding and AI agent leftovers (`agent_leftovers`, unused `node_modules` / `.venv` / dev caches) with `preview_cleanup` first;
+  3. Find duplicate local AI models (ComfyUI / Hugging Face / Ollama) and keep one copy of each;
+  4. When ready to free space, propose a cleanup (`propose_cleanup`) in the TaroDisk window — mention that **TaroDisk > Settings > AI Assistants** must be set to **Look and propose** (not **Look only**) for this;
+  5. Check cleanup history or restore recycled items (`cleanup_history`, `propose_restore`), or add folders/caches to the keep-list (`remember`);
+- that nothing is cleaned until they press **Start Cleaning** in the TaroDisk window (custom paths always go to the Recycle Bin);
+- that **TaroDisk > Settings > AI Assistants** is where they switch access (Off / Look only / Look and propose), hide private folders from AI, and inspect the call log;
 - that with a cloud AI, the file and folder names in the results are sent to that AI's provider.
 
 Do not scan or clean anything during setup.

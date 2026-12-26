@@ -19,17 +19,17 @@ If your client rejects `--marketplace`, use these two lines in Claude Code. They
 /plugin install tarodisk@usetarokit
 ```
 
-For **Claude Desktop** on Windows, open the [0.3.11 extension](https://github.com/usetarokit/tarodisk/releases/download/v0.3.11/tarodisk-mcp-0.3.11.mcpb) after installing the desktop application with Setup. Check the publisher and permissions in Claude. If extensions are disabled, check your organization's policy.
+For **Claude Desktop** on Windows, open the [0.3.12 extension](https://github.com/usetarokit/tarodisk/releases/download/v0.3.12/tarodisk-mcp-0.3.12.mcpb) after installing the desktop application with Setup or [Scoop](https://github.com/usetarokit/scoop-bucket). Check the publisher and permissions in Claude. If extensions are disabled, check your organization's policy.
 
 ## Local CLIs
 
-In PowerShell, choose one row. The npm commands require the [published package](https://registry.npmjs.org/tarodisk-mcp/0.3.11). Check that its `mcpName` is `io.github.usetarokit/tarodisk-cleanup-windows`. Windows uses `cmd.exe /d /c` to resolve the npx command shim.
+In PowerShell, choose one row. The npm commands require the [published package](https://registry.npmjs.org/tarodisk-mcp/0.3.12). Check that its `mcpName` is `io.github.usetarokit/tarodisk-cleanup-windows`. Windows uses `cmd.exe /d /c` to resolve the npx command shim.
 
 | Client | Command |
 | --- | --- |
-| Codex | `codex mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.11` |
-| [Antigravity CLI](https://antigravity.google/docs/mcp/) | `agy mcp add tarodisk cmd.exe /d /c npx -y tarodisk-mcp@0.3.11` |
-| [Grok Build terminal](https://docs.grok.com/build/features/mcp-servers) | `grok mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.11` |
+| Codex | `codex mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.12` |
+| [Antigravity CLI](https://antigravity.google/docs/mcp/) | `agy mcp add tarodisk cmd.exe /d /c npx -y tarodisk-mcp@0.3.12` |
+| [Grok Build terminal](https://docs.grok.com/build/features/mcp-servers) | `grok mcp add tarodisk -- cmd.exe /d /c npx -y tarodisk-mcp@0.3.12` |
 
 For **Gemini CLI**, use the native executable. In the extracted portable folder, run `gemini mcp add --scope user tarodisk (Resolve-Path .\TaroDiskMCP.exe).Path`. For a custom installation, use the [executable lookup and direct commands](ai-setup.md). This also works without npm for Claude Code and Codex.
 
@@ -44,7 +44,7 @@ Merge just the `tarodisk` entry into the client's existing server map. Keep othe
   "mcpServers": {
     "tarodisk": {
       "command": "cmd.exe",
-      "args": ["/d", "/c", "npx", "-y", "tarodisk-mcp@0.3.11"]
+      "args": ["/d", "/c", "npx", "-y", "tarodisk-mcp@0.3.12"]
     }
   }
 }

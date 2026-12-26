@@ -1,7 +1,7 @@
 {
   "name": "tarodisk",
   "description": "Windows disk space analyzer and cleanup for AI agents. Find duplicates, large files and caches.",
-  "version": "0.3.11",
+  "version": "0.3.12",
   "author": {
     "name": "TaroKit"
   },

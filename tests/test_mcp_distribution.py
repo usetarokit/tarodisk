@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,6 +31,21 @@ class DistributionTests(unittest.TestCase):
             self.assertEqual(plugin['mcpServers']['tarodisk']['args'], ['$' + '{CLAUDE_PLUGIN_ROOT}/' + entry])
             with zipfile.ZipFile(bundle) as archive:
                 self.assertEqual(archive.read('server/index.js').decode(), (root / entry).read_text(encoding='utf-8'))
+
+    @unittest.skipUnless(sys.platform == 'win32' and shutil.which('node'), 'needs Windows and Node.js')
+    def test_launcher_finds_a_scoop_install(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp) / 'apps/tarodisk/current'
+            folder.mkdir(parents=True)
+            shutil.copy(Path(os.environ['SystemRoot']) / 'System32/whoami.exe', folder / 'TaroDiskMCP.exe')
+            launcher = Path(tmp) / 'index.js'  # looks up a program that is not installed, so only Scoop's copy is left
+            launcher.write_text(build_mcpb.LAUNCHER.replace('8E7B4F2A', '00000000'), encoding='utf-8')
+            run = lambda scoop: subprocess.run(['node', str(launcher)], capture_output=True, timeout=60,
+                                               env={**os.environ, 'SCOOP': str(scoop)})
+            self.assertEqual(run(tmp).returncode, 0)
+            missing = run(Path(tmp) / 'none')
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn(b'not installed', missing.stderr)
 
     def test_server_lists_its_tools_without_windows(self):
         """MCP directories start the server in a Linux container before they show it in search."""

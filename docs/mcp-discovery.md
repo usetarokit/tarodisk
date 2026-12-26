@@ -36,7 +36,7 @@ TaroDisk helps Windows users investigate a full drive from their AI assistant. C
 From the repository root, run the read-only checker. It uses Python's standard library, public HTTPS requests and no account credentials. It opens the extension in memory without running its code.
 
 ```powershell
-py -3.12 tools/check_mcp_discovery.py --version 0.3.11
+py -3.12 tools/check_mcp_discovery.py --version 0.3.12
 py -3.12 tools/check_mcp_discovery.py --require-directories
 ```
 
