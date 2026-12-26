@@ -315,6 +315,72 @@ class ConnectTests(Isolated):
         self.assertIn('// comment', config.read_text(encoding='utf-8'))
 
 
+class ConcurrentScanTests(Isolated):
+    def scan(self, suffix):
+        return mcp_helper.scan(suffix * 16, [str(self.data / suffix)], False, threading.Event())
+
+    @staticmethod
+    def fake(database, *args, **kwargs):
+        Path(database).touch()
+        return 0, 0, 0, {}
+
+    def test_two_clients_never_remove_the_newer_result(self):
+        from concurrent.futures import ThreadPoolExecutor
+        started, resume = threading.Event(), threading.Event()
+
+        def baseline(database, *_):
+            if database.name.startswith('scan-a'):
+                started.set()
+                resume.wait(4)
+
+        with patch.object(engine, 'scan_to_file', self.fake), patch.object(engine, 'auto_save_baseline', baseline), \
+                ThreadPoolExecutor(max_workers=2) as pool:
+            first = pool.submit(self.scan, 'a')
+            self.assertTrue(started.wait(4))
+            second = pool.submit(self.scan, 'b')
+            try:
+                second.result(timeout=0.5)
+            except TimeoutError:
+                pass  # serialized writers may wait for the first baseline
+            finally:
+                resume.set()
+            first.result(timeout=5)
+            newest = second.result(timeout=5)
+        meta = json.loads(mcp_helper.LATEST.read_text())
+        self.assertEqual(meta['database'], newest['database'])
+        self.assertTrue((mcp_helper.FOLDER / newest['database']).is_file())
+
+    def test_retirement_does_not_remove_another_process_scan(self):
+        import sys
+        script = (
+            "import scanstore,sys; from pathlib import Path; "
+            "lock=scanstore.acquire_drive_lock(Path(sys.argv[1]), 'custom', required=True); "
+            "print(lock.acquired,flush=True); sys.stdin.readline(); lock.release()")
+        with patch.object(engine, 'scan_to_file', self.fake), patch.object(engine, 'auto_save_baseline'):
+            first = self.scan('a')
+        with subprocess.Popen([sys.executable, '-c', script, str(mcp_helper.FOLDER)], stdin=subprocess.PIPE,
+                              stdout=subprocess.PIPE, text=True) as child:
+            try:
+                self.assertEqual(child.stdout.readline().strip(), 'True')
+                mcp_helper.forget_scans(before=time.time())
+                self.assertTrue(mcp_helper.LATEST.is_file())
+                self.assertTrue((mcp_helper.FOLDER / first['database']).exists())
+            finally:
+                child.communicate('done\n', timeout=10)
+        mcp_helper.forget_scans()
+        self.assertFalse(mcp_helper.LATEST.exists())
+
+    def test_failed_publication_and_expired_retirement_keep_the_current_scan(self):
+        with patch.object(engine, 'scan_to_file', self.fake), patch.object(engine, 'auto_save_baseline'):
+            first = self.scan('a')
+            with patch.object(mcp_helper, 'write_json', side_effect=PermissionError), self.assertRaises(PermissionError):
+                self.scan('b')
+        self.assertEqual([p.name for p in mcp_helper.FOLDER.glob('scan-*')], [first['database']])
+        mcp_helper.forget_scans(before=first['time'] - 1)
+        self.assertTrue(mcp_helper.LATEST.is_file())
+        self.assertTrue((mcp_helper.FOLDER / first['database']).exists())
+
+
 class InsightTests(Isolated):
     def scan(self, root):
         result = mcp_helper.scan(os.urandom(8).hex(), [str(root)], False, threading.Event())

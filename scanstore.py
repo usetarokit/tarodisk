@@ -392,7 +392,7 @@ def meta_lock(data_dir):
                 k.CloseHandle(handle)
 
 
-def acquire_drive_lock(data_dir, root, *, cancel=None, wait=True, on_wait=None):
+def acquire_drive_lock(data_dir, root, *, cancel=None, wait=True, on_wait=None, required=False):
     """Acquire the named scan mutex for one drive (or custom scope).
 
     Returns a DriveLock. When wait=True and cancel is set while waiting, acquired is False.
@@ -417,7 +417,10 @@ def acquire_drive_lock(data_dir, root, *, cancel=None, wait=True, on_wait=None):
     k = _kernel32()
     handle = _open_or_create_mutex(k, name)
     if not handle:
-        # If the mutex object cannot be created, do not block scanning.
+        # A shared cleanup must not run unlocked if Windows denies the mutex.
+        if required:
+            return DriveLock(acquired=False)
+        # Independent drive scans can still proceed.
         return DriveLock(acquired=True, waited=False)
 
     res = k.WaitForSingleObject(handle, 0)

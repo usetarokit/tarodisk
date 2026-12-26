@@ -91,12 +91,35 @@ def full_path(path):
 
 # ---- scanning ----
 
-def forget_scans(folder=None):
-    """Delete the scans made for AI programs. One that is being read stays."""
+def _retire_scans(folder, keep=None):
+    import scanstore
+    for path in folder.glob('scan-*.sqlite'):
+        if path != keep:
+            scanstore.remove_database(path)  # preserve the sidecars of a busy reader too
+
+
+def forget_scans(folder=None, *, before=None):
+    """Do not block window shutdown or retire a newer, concurrently published folder scan."""
+    import scanstore
     folder = folder or FOLDER
-    for path in (*folder.glob('scan-*.sqlite*'), folder / LATEST.name):
-        with suppress(OSError):
-            path.unlink(missing_ok=True)
+    with scanstore.acquire_drive_lock(folder, 'custom', wait=False, required=True) as lock:
+        if not lock.acquired:
+            return
+        latest = folder / LATEST.name
+        if before is not None:
+            try:
+                meta = json.loads(latest.read_text(encoding='utf-8'))
+                if float(meta.get('time', 0)) > before:
+                    return
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError, TypeError, AttributeError):
+                return  # never guess whether another publisher owns this file
+        try:
+            latest.unlink(missing_ok=True)
+        except OSError:
+            return
+        _retire_scans(folder)
 
 
 def keeps_scans():
@@ -105,7 +128,6 @@ def keeps_scans():
 
 def scan(identifier, roots, fast, cancel, progress=lambda *_: None):
     """Scan drives into the shared per-drive store (or subfolders / session-only scans into mcp/)."""
-    import engine
     import scanstore
     roots = [scanstore.canon_root(root) for root in roots]
     use_shared = keeps_scans() and bool(roots) and all(scanstore.is_drive_root(r) for r in roots)
@@ -113,24 +135,38 @@ def scan(identifier, roots, fast, cancel, progress=lambda *_: None):
         return _scan_shared_drives(roots, fast, cancel, progress)
 
     FOLDER.mkdir(parents=True, exist_ok=True)
+    # Standalone folder scans share a single latest-scan.json. Use a separate
+    # mutex from the UI and per-drive writers, including while files are created.
+    with scanstore.acquire_drive_lock(FOLDER, 'custom', cancel=cancel, required=True) as lock:
+        if not lock.acquired and not cancel.is_set():
+            raise PermissionError(FOLDER)
+        if cancel.is_set():
+            return {'status': 'cancelled'}
+        return _scan_folder(identifier, roots, fast, cancel, progress)
+
+
+def _scan_folder(identifier, roots, fast, cancel, progress):
+    import engine
+    import scanstore
     database = FOLDER / f'scan-{identifier}.sqlite'
     started = time.time()
-    files, size, skipped, info = engine.scan_to_file(
-        database, roots, cancel, progress, [i18n.DATA_DIR], fast=fast, cache_dir=i18n.DATA_DIR)
-    if cancel.is_set():
+    try:
+        files, size, skipped, info = engine.scan_to_file(
+            database, roots, cancel, progress, [i18n.DATA_DIR], fast=fast, cache_dir=i18n.DATA_DIR)
+        if cancel.is_set():
+            scanstore.remove_database(database)
+            return {'status': 'cancelled'}
+        summary = {'status': 'done', 'database': database.name, 'roots': list(roots), 'files': files, 'bytes': size,
+                   'skipped': skipped, 'seconds': round(time.time() - started, 1), 'time': time.time(),
+                   'methods': {root: str(method) for root, method in (info.get('methods') or {}).items()}}
+        write_json(LATEST, summary)
+    except BaseException:
         scanstore.remove_database(database)
-        return {'status': 'cancelled'}
-    summary = {'status': 'done', 'database': database.name, 'roots': list(roots), 'files': files, 'bytes': size,
-               'skipped': skipped, 'seconds': round(time.time() - started, 1), 'time': time.time(),
-               'methods': {root: str(method) for root, method in (info.get('methods') or {}).items()}}
-    write_json(LATEST, summary)
+        raise
+    _retire_scans(FOLDER, keep=database)
     if keeps_scans() and i18n.read_settings().get('auto_baseline', True) is not False:
         with suppress(Exception):  # only costs a later comparison; the scan itself is fine
             engine.auto_save_baseline(database, i18n.DATA_DIR, int(summary['time'] * 1e9), cancel)
-    for old in FOLDER.glob('scan-*.sqlite*'):  # one scan is kept; a file another program is reading stays for now
-        if not old.name.startswith(database.name):
-            with suppress(OSError):
-                old.unlink()
     return summary
 
 
@@ -224,14 +260,7 @@ def _scan_shared_drives(roots, fast, cancel, progress):
             with suppress(Exception):
                 engine.auto_save_baseline(all_paths, data_dir, max_date, cancel)
 
-    # Only clear an older standalone MCP scan; never clobber a concurrent subfolder scan newer than started.
-    try:
-        latest_meta = json.loads(LATEST.read_text(encoding='utf-8'))
-        latest_time = float(latest_meta.get('time', 0))
-    except (OSError, ValueError, TypeError, AttributeError):
-        latest_time = 0
-    if latest_time <= started:
-        forget_scans(FOLDER)
+    forget_scans(FOLDER, before=started)
     with suppress(OSError):
         scanstore.sweep_unreferenced(data_dir)  # old scans that were being read when they were replaced
     summary = {
