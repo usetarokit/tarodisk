@@ -70,10 +70,10 @@ Checked 2026-12-26, Taiwan time. A directory policy or submission form is not pr
 
 ### Glama
 
-Submitted for review on 2026-12-26. Do not submit it again. After approval, sign in to Glama with the `usetarokit` GitHub account, claim [the listing](https://glama.ai/mcp/servers/usetarokit/tarodisk), then open **Admin → Dockerfile**. Glama indexes a server for search only after its container checks pass.
+Approved, claimed and first released on 2026-12-26. Do not submit it again. The `usetarokit` account manages [the listing](https://glama.ai/mcp/servers/usetarokit/tarodisk) under **Admin**. Auto-Release is on, so Glama builds a new version from each GitHub release. If a build fails, run **Repository → Sync Server**, then **Dockerfile → Build & Release** with these settings:
 
-- Command: `python3 mcp_server.py`, from the repository root
-- Runtime: Python 3.12. No packages, build steps or environment variables are needed.
+- CMD arguments: `["python", "mcp_server.py"]`
+- Python version: 3.12. No build steps or environment variables are needed.
 
 In the container the server starts and lists its tools. Every tool call answers that TaroDisk needs Windows. The listing must keep saying that TaroDisk is for Windows only.
 
